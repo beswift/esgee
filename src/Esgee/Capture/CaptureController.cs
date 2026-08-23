@@ -63,7 +63,7 @@ public sealed class CaptureController
         }
     }
 
-    private bool Busy => _timing || _overlay is not null;
+    public bool Busy => _timing || _overlay is not null;
 
     /// <summary>Whole screen, zero ceremony: no overlay, straight to the pipeline.</summary>
     public async void BeginFullscreen()

@@ -76,6 +76,11 @@ public sealed class Settings
     /// <summary>Capture framerate for MP4 recordings (clamped 5–60).</summary>
     public int RecordFps { get; set; } = 30;
 
+    /// <summary>True once a managed install has applied its start-with-Windows
+    /// default (on). Guards the one-time default only — the tray toggle owns
+    /// the actual Run entry from then on, so disabling it sticks.</summary>
+    public bool AutostartConfigured { get; set; }
+
     /// <summary>Recordings at or under this many seconds also get a GIF —
     /// the paste-anywhere artifact. Longer ones stay MP4-only. 0 disables GIFs.</summary>
     public int GifMaxSeconds { get; set; } = 15;

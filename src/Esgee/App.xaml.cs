@@ -189,7 +189,26 @@ public partial class App : Application
         StartPeers();
 
         BuildTray();
-        _update.StartBackgroundChecks();
+        // Managed installs autostart by default — the exit-applied update model
+        // depends on the next logon relaunching the app, and a machine without
+        // the Run entry stayed dark after every applied update. Once only: the
+        // tray toggle remains the owner of the setting afterward.
+        if (_update.IsInstalled && !_settings.AutostartConfigured)
+        {
+            if (!Autostart.IsEnabled) Autostart.Set(true);
+            _settings.AutostartConfigured = true;
+            _settings.Save();
+        }
+
+        _update.StartBackgroundChecks(quietForRestart: () =>
+        {
+            // Cheap global check first; the UI-state checks need the dispatcher.
+            if (Interop.Win32.InputIdleTime() < TimeSpan.FromMinutes(10)) return false;
+            return Dispatcher.Invoke(() =>
+                _shelf.CardCount == 0 &&          // never drops a pinned card
+                _capture is { Busy: false } &&    // no overlay or armed timer
+                _record is not { IsRecording: true });
+        });
         Log.Info($"esgee v{UpdateService.CurrentVersion} up; watching clipboard, archiving to {_store.Root}");
     }
 

@@ -16,6 +16,7 @@ internal sealed class UpdateService
 
     private static readonly TimeSpan FirstCheckDelay = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan RecheckInterval = TimeSpan.FromHours(12);
+    private static readonly TimeSpan QuietPollInterval = TimeSpan.FromMinutes(5);
 
     private readonly UpdateManager _mgr = new(new GithubSource(RepoUrl, accessToken: null, prerelease: false));
     private UpdateInfo? _staged;
@@ -35,8 +36,13 @@ internal sealed class UpdateService
     /// those have no Update.exe alongside and can't (and shouldn't) self-update.</summary>
     public bool IsInstalled => _mgr.IsInstalled;
 
-    /// <summary>Fire-and-forget background loop for the resident instance.</summary>
-    public void StartBackgroundChecks()
+    /// <summary>Fire-and-forget background loop for the resident instance.
+    /// <paramref name="quietForRestart"/>, when supplied, is polled once an
+    /// update is staged; the first time it returns true the process restarts
+    /// itself into the new version. Without it a staged update waits for the
+    /// next launch — which on a machine that never rebooted meant "forever",
+    /// and on one without autostart meant the app stayed gone after applying.</summary>
+    public void StartBackgroundChecks(Func<bool>? quietForRestart = null)
     {
         if (!IsInstalled)
         {
@@ -57,6 +63,26 @@ internal sealed class UpdateService
                 {
                     // Offline, rate-limited, GitHub down — all fine, try later.
                     Log.Warn($"update check failed (retrying in {RecheckInterval.TotalHours}h): {ex.Message}");
+                }
+
+                // Staged + a caller who can vouch the app is quiet: poll for
+                // the window and restart in it. The predicate owns every
+                // "would this interrupt something" rule; a throw counts as
+                // "not quiet" so a UI hiccup can never force a restart.
+                while (_staged is not null && quietForRestart is not null)
+                {
+                    await Task.Delay(QuietPollInterval);
+                    try
+                    {
+                        if (!quietForRestart()) continue;
+                        Log.Info($"quiet window: restarting into v{_staged.TargetFullRelease.Version}");
+                        _mgr.ApplyUpdatesAndRestart(_staged);
+                        return; // unreachable — ApplyUpdatesAndRestart exits the process
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Warn($"quiet-restart attempt failed (retrying): {ex.Message}");
+                    }
                 }
                 await Task.Delay(RecheckInterval);
             }
