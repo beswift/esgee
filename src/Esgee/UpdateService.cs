@@ -1,24 +1,53 @@
+using System.Diagnostics;
+using System.IO;
 using Velopack;
 using Velopack.Sources;
 
 namespace Esgee;
 
 /// <summary>
-/// Self-update via GitHub Releases (Velopack). The resident instance checks
-/// shortly after startup and then every 12 hours; a found update is downloaded
-/// quietly and staged to apply when the process next exits, so machines stay
-/// current without ever interrupting a capture. The tray's "Check for updates"
-/// item drives the same manager interactively.
+/// Self-update via GitHub Releases (Velopack). The resident checks shortly
+/// after startup and every 12 hours; a newer release is downloaded quietly and
+/// STAGED. Staged means exactly that — the swap happens only when the app
+/// restarts into it itself, in one of three places:
+///   * the quiet window: the resident restarts the first time the machine is
+///     idle (App owns the "would this interrupt something" predicate);
+///   * the tray's "Check for updates → Restart now";
+///   * the next resident start, if a download was never applied because the
+///     process died first (crash, logoff, power) — ApplyPendingAtStartup().
+/// Never hand a staged update to Update.exe while still meaning to keep
+/// running: `apply --waitPid` waits at most 60 s, then force-stops the app
+/// and applies anyway, and with --norestart nothing brings it back. That was
+/// every "the update killed esgee" report through v0.3.1.
+/// Whatever applies an update, Update.exe then runs the NEW binary with
+/// --veloapp-updated, and RelaunchAfterUpdate() makes sure a resident comes
+/// back — including when an older, still-buggy version did the killing.
 /// </summary>
 internal sealed class UpdateService
 {
     public const string RepoUrl = "https://github.com/beswift/esgee";
 
-    private static readonly TimeSpan FirstCheckDelay = TimeSpan.FromSeconds(30);
-    private static readonly TimeSpan RecheckInterval = TimeSpan.FromHours(12);
-    private static readonly TimeSpan QuietPollInterval = TimeSpan.FromMinutes(5);
+    /// <summary>Harness knobs, unset in real installs. ESGEE_UPDATE_TEST_SECONDS=n
+    /// shortens the first check and the quiet poll to n seconds and drops the
+    /// idle requirement, so a side-by-side Velopack install can be driven
+    /// through a whole update in under a minute. ESGEE_UPDATE_SOURCE=dir points
+    /// the manager at a `vpk pack` output directory instead of GitHub.</summary>
+    private static readonly TimeSpan? TestSeconds =
+        int.TryParse(Environment.GetEnvironmentVariable("ESGEE_UPDATE_TEST_SECONDS"), out var s) && s > 0
+            ? TimeSpan.FromSeconds(s)
+            : null;
 
-    private readonly UpdateManager _mgr = new(new GithubSource(RepoUrl, accessToken: null, prerelease: false));
+    private static readonly TimeSpan FirstCheckDelay = TestSeconds ?? TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan RecheckInterval = TimeSpan.FromHours(12);
+    private static readonly TimeSpan QuietPollInterval = TestSeconds ?? TimeSpan.FromMinutes(5);
+
+    /// <summary>How long input must have been idle before a quiet restart.</summary>
+    public static TimeSpan QuietIdle => TestSeconds is null ? TimeSpan.FromMinutes(10) : TimeSpan.Zero;
+
+    private readonly UpdateManager _mgr = new(
+        Environment.GetEnvironmentVariable("ESGEE_UPDATE_SOURCE") is { Length: > 0 } dir
+            ? new SimpleFileSource(new DirectoryInfo(dir))
+            : new GithubSource(RepoUrl, accessToken: null, prerelease: false));
     private UpdateInfo? _staged;
 
     /// <summary>x.y.z from the assembly; CI stamps it from the git tag.
@@ -36,12 +65,37 @@ internal sealed class UpdateService
     /// those have no Update.exe alongside and can't (and shouldn't) self-update.</summary>
     public bool IsInstalled => _mgr.IsInstalled;
 
+    /// <summary>Resident startup, once the singleton is won: a release that
+    /// was downloaded but never applied (the previous run died before its
+    /// quiet window) is applied now, and the process comes back as that
+    /// version. True means "exiting for that"; the caller should stop.</summary>
+    public bool ApplyPendingAtStartup()
+    {
+        if (!IsInstalled) return false;
+        try
+        {
+            var pending = _mgr.UpdatePendingRestart;
+            if (pending is null) return false;
+            // The package that IS the running version stays in packages\;
+            // only a strictly newer one is worth a restart, or this would loop.
+            if (_mgr.CurrentVersion is { } running && pending.Version <= running) return false;
+
+            Log.Info($"update v{pending.Version} was downloaded but never applied; applying now, back in a moment");
+            _mgr.ApplyUpdatesAndRestart(pending);
+            return true; // not reached: ApplyUpdatesAndRestart exits the process
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"pending-update check at startup failed (ignored): {ex.Message}");
+            return false;
+        }
+    }
+
     /// <summary>Fire-and-forget background loop for the resident instance.
-    /// <paramref name="quietForRestart"/>, when supplied, is polled once an
-    /// update is staged; the first time it returns true the process restarts
-    /// itself into the new version. Without it a staged update waits for the
-    /// next launch — which on a machine that never rebooted meant "forever",
-    /// and on one without autostart meant the app stayed gone after applying.</summary>
+    /// <paramref name="quietForRestart"/> is polled once an update is staged;
+    /// the first time it returns true the process restarts itself into the
+    /// new version. Without it a staged update waits for the next resident
+    /// start (ApplyPendingAtStartup).</summary>
     public void StartBackgroundChecks(Func<bool>? quietForRestart = null)
     {
         if (!IsInstalled)
@@ -106,33 +160,12 @@ internal sealed class UpdateService
         Log.Info($"update available: v{target} (running v{CurrentVersion}); downloading");
         await _mgr.DownloadUpdatesAsync(info);
 
-        // Stage only — do NOT hand off to Update.exe here. `apply --wait`
-        // waits at most 60 s for its parent (Velopack operation_wait), then
-        // force-stops every process under the install dir and applies anyway;
-        // with restart:false the resident was killed ~1 min after every
-        // download and never came back (2026-09-01, alphalfa). The hand-off
-        // happens in ApplyStagedOnExit(), when we really are exiting.
+        // Stage only. Do NOT call WaitExitThenApplyUpdates here (see the class
+        // summary): through v0.3.1 that killed the resident a minute after
+        // every download and nothing relaunched it (2026-09-01, alphalfa).
         _staged = info;
-        Log.Info($"update v{target} downloaded; applies at the next quiet window or exit");
+        Log.Info($"update v{target} downloaded; applies at the next quiet window (or the next start)");
         return target;
-    }
-
-    /// <summary>Call from the app's exit path. If an update is staged,
-    /// Update.exe swaps current/ once this process is gone; the next launch
-    /// (autostart, the pinned shortcut) is the new version. Safe to call
-    /// with nothing staged.</summary>
-    public void ApplyStagedOnExit()
-    {
-        if (_staged is null) return;
-        try
-        {
-            _mgr.WaitExitThenApplyUpdates(_staged, silent: true, restart: false);
-            Log.Info($"exiting: update v{_staged.TargetFullRelease.Version} applies now");
-        }
-        catch (Exception ex)
-        {
-            Log.Warn($"update hand-off on exit failed: {ex.Message}");
-        }
     }
 
     /// <summary>Apply a staged (or freshly found) update immediately and
@@ -144,5 +177,43 @@ internal sealed class UpdateService
         if (_staged is null) await _mgr.DownloadUpdatesAsync(info);
         Log.Info($"restarting into v{info.TargetFullRelease.Version}");
         _mgr.ApplyUpdatesAndRestart(info);
+    }
+
+    /// <summary>Velopack's --veloapp-updated hook (wired in Program.cs). Runs
+    /// in the NEW version, launched by Update.exe right after current\ was
+    /// swapped and before Update.exe is done: no WPF, a 15 s budget, then the
+    /// process is killed. It schedules a detached relaunch of the stub
+    /// launcher a few seconds out, by which time Update.exe has finished.
+    /// When Update.exe restarts the app too (the quiet-window and tray paths
+    /// ask it to), the second copy exits at the singleton — cheap. When
+    /// nothing else would — an older resident force-stopped by the apply it
+    /// pre-spawned with --norestart — this is what brings esgee back.</summary>
+    public static void RelaunchAfterUpdate(string version)
+    {
+        try
+        {
+            // current\esgee.exe → ..\esgee.exe: the Velopack stub the Run key
+            // and the shortcuts point at.
+            var stub = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "esgee.exe"));
+            if (!File.Exists(stub))
+            {
+                Log.Warn($"post-update hook v{version}: no stub at {stub}; not relaunching");
+                return;
+            }
+
+            // ping as a sleep: `timeout` refuses to run without a console stdin.
+            Process.Start(new ProcessStartInfo("cmd.exe",
+                $"/d /c ping -n 9 127.0.0.1 >nul & start \"\" \"{stub}\"")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden,
+            });
+            Log.Info($"post-update hook: v{version} in place; relaunching esgee in ~8 s");
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"post-update hook v{version}: relaunch failed: {ex.Message}");
+        }
     }
 }

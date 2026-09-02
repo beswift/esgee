@@ -100,10 +100,22 @@ public partial class App : Application
         }
 
         // One resident instance, or two watchers would each save every capture.
-        _single = new Mutex(initiallyOwned: true, "esgee.singleton", out var isFirst);
+        // ESGEE_INSTANCE names a side-by-side test install (the update harness
+        // runs a throwaway Velopack install next to the real one).
+        var instance = Environment.GetEnvironmentVariable("ESGEE_INSTANCE");
+        var singleton = string.IsNullOrEmpty(instance) ? "esgee.singleton" : $"esgee.singleton.{instance}";
+        _single = new Mutex(initiallyOwned: true, singleton, out var isFirst);
         if (!isFirst)
         {
             Log.Info("another instance is already running; exiting");
+            Shutdown();
+            return;
+        }
+
+        // A release the previous run downloaded but never restarted into
+        // (crash, logoff, power) is finished first — we come back as it.
+        if (_update.ApplyPendingAtStartup())
+        {
             Shutdown();
             return;
         }
@@ -189,10 +201,10 @@ public partial class App : Application
         StartPeers();
 
         BuildTray();
-        // Managed installs autostart by default — the exit-applied update model
-        // depends on the next logon relaunching the app, and a machine without
-        // the Run entry stayed dark after every applied update. Once only: the
-        // tray toggle remains the owner of the setting afterward.
+        // Managed installs autostart by default — a resident that went away
+        // with the session (logoff before its quiet window) has to come back at
+        // the next logon, and a machine without the Run entry stayed dark
+        // instead. Once only: the tray toggle owns the setting afterward.
         if (_update.IsInstalled && !_settings.AutostartConfigured)
         {
             if (!Autostart.IsEnabled) Autostart.Set(true);
@@ -203,7 +215,7 @@ public partial class App : Application
         _update.StartBackgroundChecks(quietForRestart: () =>
         {
             // Cheap global check first; the UI-state checks need the dispatcher.
-            if (Interop.Win32.InputIdleTime() < TimeSpan.FromMinutes(10)) return false;
+            if (Interop.Win32.InputIdleTime() < UpdateService.QuietIdle) return false;
             return Dispatcher.Invoke(() =>
                 _shelf.CardCount == 0 &&          // never drops a pinned card
                 _capture is { Busy: false } &&    // no overlay or armed timer
@@ -717,8 +729,8 @@ public partial class App : Application
     }
 
     /// <summary>Tray-menu update check: reports "up to date", or offers to
-    /// restart into the new version now (declining still applies it on the next
-    /// launch — the background staging already happened).</summary>
+    /// restart into the new version now (declining leaves it staged for the
+    /// quiet window — the background download already happened).</summary>
     private async Task CheckForUpdatesInteractive()
     {
         try
@@ -742,7 +754,7 @@ public partial class App : Application
 
             var pick = MessageBox.Show(
                 $"esgee v{target} is downloaded (you're running v{UpdateService.CurrentVersion}).\n\n" +
-                "Restart now to finish updating? Choosing No applies it the next time esgee starts.",
+                "Restart now to finish updating? Choosing No applies it the first time you're away from the machine.",
                 "esgee — update ready", MessageBoxButton.YesNo, MessageBoxImage.Question);
             if (pick == MessageBoxResult.Yes) await _update.UpdateNowAsync();
         }
@@ -850,7 +862,10 @@ public partial class App : Application
         _store?.Dispose();
         _tray?.Dispose();
         _single?.Dispose();
-        _update.ApplyStagedOnExit(); // last: Update.exe waits for this pid, then swaps current/
+        // Deliberately nothing update-related here. A staged release is applied
+        // only by a restart the app performs itself (UpdateService); handing
+        // it to Update.exe on the way out raced session end, and the next
+        // resident start finishes it anyway (ApplyPendingAtStartup).
         Log.Info("esgee down");
         base.OnExit(e);
     }

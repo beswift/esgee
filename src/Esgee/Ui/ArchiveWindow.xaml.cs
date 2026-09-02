@@ -641,6 +641,13 @@ public partial class ArchiveWindow : Window
             // usually already local.
             if (entry.IsRemote || entry.IsShare) _ = entry.MaterializeAsync();
         };
+        // The grid is a ListBox, and ListBoxItem's click handling captures the
+        // mouse for the ListBox (auto-scroll during rubber-band selection) —
+        // which silently took capture away from the panel above and, for three
+        // releases, cancelled every drag-out at the capture check. Swallow the
+        // bubbling click so the tile keeps its own capture; nothing else in the
+        // window wants it (selection state is never read).
+        panel.MouseLeftButtonDown += (_, e) => e.Handled = true;
         panel.PreviewMouseMove += async (_, e) =>
         {
             if (!pressed || e.LeftButton != MouseButtonState.Pressed) return;
@@ -668,8 +675,10 @@ public partial class ArchiveWindow : Window
                 var transfer = await DragSource.PrepareAsync(local);
                 prepare.Stop();
 
-                if (attempt != _dragAttempt || !panel.IsMouseCaptured ||
-                    gen != _generation || !panel.IsLoaded) return;
+                // Superseded: a newer press, a grid rebuild, or a closed
+                // window own the gesture now. Never gate on who holds mouse
+                // capture — the button state below is the ground truth.
+                if (attempt != _dragAttempt || gen != _generation || !panel.IsLoaded) return;
                 if (Mouse.LeftButton != MouseButtonState.Pressed)
                 {
                     Log.Info($"archive: drag ready after release (materialize " +
@@ -678,6 +687,10 @@ public partial class ArchiveWindow : Window
                     FlashTitle("ready — drag again");
                     return;
                 }
+                if (!panel.IsMouseCaptured)
+                    Log.Warn("archive: mouse capture moved to " +
+                             $"{Mouse.Captured?.GetType().Name ?? "nobody"} during drag " +
+                             "preparation; dragging anyway");
                 if (entry.IsRemote)
                     Log.Info($"archive: dragging remote shot {local.Id} via cache {local.Path}");
                 else if (entry is { IsShare: true, ShareItem: { } dragged })

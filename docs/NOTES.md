@@ -212,6 +212,28 @@ entirely (settings.json and the downloaded ffmpeg included). Normal
 self-updates only swap `current\` and are safe. The capture archive in
 `%USERPROFILE%\esgee` survives everything.
 
+### How an update lands (and why the app used to vanish)
+
+The resident downloads a newer release and only *stages* it. The swap
+happens when the app restarts into it itself: at the first quiet window
+(input idle 10+ minutes, empty shelf, no overlay, no recording), from the
+tray's "Restart now", or at the next resident start if the previous run died
+before its window. `Update.exe` is never asked to apply "after we exit":
+`apply --waitPid` gives up after 60 s, force-stops everything under the
+install dir and applies anyway — so v0.3.1 and earlier killed themselves a
+minute after every download, and with `--norestart` nothing relaunched them
+(three releases of "the update didn't restart the app"). Whatever applies an
+update, `Update.exe` then runs the new binary once with `--veloapp-updated`;
+that hook schedules a relaunch of the stub, so a resident comes back even when
+an older, still-buggy version did the killing. A duplicate launch exits at
+the singleton mutex. Velopack's own "apply pending update at every launch"
+default is switched off (Program.cs): it fired from `esgee --archive` (the
+pinned shortcut) and from the CLI verbs agents run, and applying force-stops
+the resident. The whole path is testable locally: `vpk pack` a couple
+of versions with a throwaway id, install them side by side, and drive them
+with `ESGEE_INSTANCE`, `ESGEE_UPDATE_SOURCE=<vpk output dir>` and
+`ESGEE_UPDATE_TEST_SECONDS=5` (see the 2026-09-02 worklog).
+
 ### Why the archive isn't in Pictures
 
 `Pictures` is frequently OneDrive-redirected, and thousands of PNGs a day

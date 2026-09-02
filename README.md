@@ -136,7 +136,8 @@ dotnet publish src/Esgee/Esgee.csproj -c Release
 ```
 
 Requires the .NET 10 SDK. Releases are cut by pushing a version tag — CI
-builds, packages, and publishes; installs self-update within 12 hours.
+builds, packages, and publishes; installs self-update within 12 hours and
+restart themselves the first time the machine is idle.
 
 More detail — architecture, design notes, Windows quirks (PrintScreen
 routing, hotkey collisions, remote-desktop key forwarding), and known gaps —
