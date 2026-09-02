@@ -106,13 +106,33 @@ internal sealed class UpdateService
         Log.Info($"update available: v{target} (running v{CurrentVersion}); downloading");
         await _mgr.DownloadUpdatesAsync(info);
 
-        // Stage: Update.exe waits for this process to exit, then swaps
-        // current/ in place. Next launch (autostart, typically) is the new
-        // version — no restart is forced on the user.
-        _mgr.WaitExitThenApplyUpdates(info, silent: true, restart: false);
+        // Stage only — do NOT hand off to Update.exe here. `apply --wait`
+        // waits at most 60 s for its parent (Velopack operation_wait), then
+        // force-stops every process under the install dir and applies anyway;
+        // with restart:false the resident was killed ~1 min after every
+        // download and never came back (2026-09-01, alphalfa). The hand-off
+        // happens in ApplyStagedOnExit(), when we really are exiting.
         _staged = info;
-        Log.Info($"update v{target} downloaded; applies on next restart");
+        Log.Info($"update v{target} downloaded; applies at the next quiet window or exit");
         return target;
+    }
+
+    /// <summary>Call from the app's exit path. If an update is staged,
+    /// Update.exe swaps current/ once this process is gone; the next launch
+    /// (autostart, the pinned shortcut) is the new version. Safe to call
+    /// with nothing staged.</summary>
+    public void ApplyStagedOnExit()
+    {
+        if (_staged is null) return;
+        try
+        {
+            _mgr.WaitExitThenApplyUpdates(_staged, silent: true, restart: false);
+            Log.Info($"exiting: update v{_staged.TargetFullRelease.Version} applies now");
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"update hand-off on exit failed: {ex.Message}");
+        }
     }
 
     /// <summary>Apply a staged (or freshly found) update immediately and

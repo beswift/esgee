@@ -850,6 +850,7 @@ public partial class App : Application
         _store?.Dispose();
         _tray?.Dispose();
         _single?.Dispose();
+        _update.ApplyStagedOnExit(); // last: Update.exe waits for this pid, then swaps current/
         Log.Info("esgee down");
         base.OnExit(e);
     }
