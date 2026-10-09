@@ -1,9 +1,9 @@
 import Foundation
 
 /// Deliberately tiny. A menu-bar app with no window needs a paper trail.
-/// The line format matches the Windows build exactly — "HH:mm:ss.fff LEVEL
-/// msg" — so esgee.log reads the same on both platforms and the same eyes
-/// can debug either.
+/// The line format matches the Windows build exactly — "yyyy-MM-dd
+/// HH:mm:ss.fff LEVEL msg" — so esgee.log reads the same on both platforms
+/// and the same eyes can debug either.
 enum Log {
     /// Windows appends forever; a Mac that sleeps instead of rebooting
     /// deserves a bound. One rolled sibling keeps yesterday reachable.
@@ -15,7 +15,7 @@ enum Log {
     nonisolated(unsafe) private static let clock: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "HH:mm:ss.SSS"
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
         return f
     }()
 

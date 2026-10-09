@@ -27,6 +27,11 @@ public partial class App : Application
     private RecordController? _record;
     private ArchiveWindow? _archive;
     private Forms.NotifyIcon _tray = null!;
+    private Icon? _trayIcon;
+    private Icon? _trayIconWarning;
+    private Forms.ToolStripMenuItem? _hotkeyWarning;
+    private Forms.ToolStripSeparator? _hotkeyWarningSeparator;
+    private readonly HashSet<string> _hotkeyNoticeShown = new(StringComparer.OrdinalIgnoreCase);
     private PeerServer? _peerServer;
     private Task<PeerServer?>? _serverTask;
     private SyncQueue? _sync;
@@ -134,6 +139,11 @@ public partial class App : Application
         };
         Dispatcher.ShutdownStarted += (_, _) => Log.Warn("dispatcher shutdown STARTED — who asked?");
         Exit += (_, _) => Log.Info("app Exit event");
+        // A Windows restart (Update's 3 a.m. reboots included) ends the process
+        // before OnExit runs, so without this line a reboot and a crash leave
+        // the same silent gap in the log.
+        Microsoft.Win32.SystemEvents.SessionEnding += (_, args) =>
+            Log.Info($"windows session ending ({args.Reason}); esgee goes down with it");
 
         _store = new ShotStore(_settings.ArchiveRoot);
         _watcher = new ClipboardWatcher();
@@ -172,13 +182,13 @@ public partial class App : Application
         // sign-out. Ctrl+Shift+S is the always-alive one.
         _hotkey = new HotkeyManager(
         [
-            (_settings.RegionHotkey, "region"),
-            ("Ctrl+Shift+S", "region"),
-            ("PrintScreen", "region"),
-            (_settings.FullscreenHotkey, "screen"),
-            (_settings.LastRegionHotkey, "last"),
-            (_settings.TimerHotkey, "timer"),
-            (_settings.RecordHotkey, "record"),
+            (_settings.RegionHotkey, "region", false),
+            ("Ctrl+Shift+S", "region", true),
+            ("PrintScreen", "region", true),
+            (_settings.FullscreenHotkey, "screen", false),
+            (_settings.LastRegionHotkey, "last", false),
+            (_settings.TimerHotkey, "timer", false),
+            (_settings.RecordHotkey, "record", false),
         ]);
         _hotkey.Pressed += action =>
         {
@@ -201,6 +211,8 @@ public partial class App : Application
         StartPeers();
 
         BuildTray();
+        UpdateHotkeyWarning();
+        _hotkey.Changed += UpdateHotkeyWarning;
         // Managed installs autostart by default — a resident that went away
         // with the session (logoff before its quiet window) has to come back at
         // the next logon, and a machine without the Run entry stayed dark
@@ -380,24 +392,47 @@ public partial class App : Application
     {
         var menu = new Forms.ContextMenuStrip();
 
-        string? ChordFor(string action) =>
-            _hotkey?.Bound.FirstOrDefault(b => b.Action == action).Chord;
         string Item(string label, string action) =>
-            ChordFor(action) is { } c ? $"{label}  ({c})" : label;
+            _hotkey?.ChordFor(action) is { } c ? $"{label}  ({c})" : label;
 
-        menu.Items.Add(Item("Capture region", "region"), null, (_, _) => _capture?.Begin());
-        menu.Items.Add(Item("Capture screen", "screen"), null, (_, _) => _capture?.BeginFullscreen());
-        menu.Items.Add(Item("Repeat last region", "last"), null, (_, _) => _capture?.BeginLastRegion());
-        menu.Items.Add(Item($"Timed capture ({Math.Clamp(_settings.TimerSeconds, 1, 60)}s)", "timer"),
-            null, (_, _) => _capture?.BeginTimed());
+        // Only visible while a configured chord is held by another app (see
+        // UpdateHotkeyWarning); clicking retries immediately.
+        _hotkeyWarning = new Forms.ToolStripMenuItem { Visible = false };
+        _hotkeyWarning.Click += (_, _) => _hotkey?.RetryNow();
+        _hotkeyWarningSeparator = new Forms.ToolStripSeparator { Visible = false };
+        menu.Items.Add(_hotkeyWarning);
+        menu.Items.Add(_hotkeyWarningSeparator);
 
-        var record = new Forms.ToolStripMenuItem(Item("Record region / screen", "record"));
-        record.Click += (_, _) => _record?.Toggle();
+        // Chord labels are recomputed on every open: a recovered chord
+        // replaces the backup the label showed while it was missing.
+        var labelled = new List<(Forms.ToolStripItem Item, Func<string> Text)>();
+        void Labelled(Forms.ToolStripItem item, Func<string> text)
+        {
+            item.Text = text();
+            labelled.Add((item, text));
+            menu.Items.Add(item);
+        }
+
+        Labelled(new Forms.ToolStripMenuItem(null, null, (_, _) => _capture?.Begin()),
+            () => Item("Capture region", "region"));
+        Labelled(new Forms.ToolStripMenuItem(null, null, (_, _) => _capture?.BeginFullscreen()),
+            () => Item("Capture screen", "screen"));
+        Labelled(new Forms.ToolStripMenuItem(null, null, (_, _) => _capture?.BeginLastRegion()),
+            () => Item("Repeat last region", "last"));
+        Labelled(new Forms.ToolStripMenuItem(null, null, (_, _) => _capture?.BeginTimed()),
+            () => Item($"Timed capture ({Math.Clamp(_settings.TimerSeconds, 1, 60)}s)", "timer"));
+
+        var record = new Forms.ToolStripMenuItem(null, null, (_, _) => _record?.Toggle());
+        string RecordText() => _record is { IsRecording: true }
+            ? Item("Stop recording", "record")
+            : Item("Record region / screen", "record");
+        Labelled(record, RecordText);
         if (_record is not null)
-            _record.StateChanged += recording =>
-                record.Text = recording ? Item("Stop recording", "record")
-                                        : Item("Record region / screen", "record");
-        menu.Items.Add(record);
+            _record.StateChanged += _ => record.Text = RecordText();
+        menu.Opening += (_, _) =>
+        {
+            foreach (var (item, text) in labelled) item.Text = text();
+        };
 
         menu.Items.Add("Search archive…", null, (_, _) => OpenArchiveWindow());
         menu.Items.Add("Open archive folder", null, (_, _) => OpenArchive());
@@ -441,17 +476,82 @@ public partial class App : Application
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add("Exit", null, (_, _) => Quit());
 
+        _trayIcon = LoadTrayIcon();
         _tray = new Forms.NotifyIcon
         {
-            Icon = LoadTrayIcon(),
-            Text = _hotkey?.Bound.FirstOrDefault(b => b.Action == "region").Chord is { } main
-                ? Truncate($"esgee — {main} to capture", 63)
-                : "esgee — screenshots land here",
+            Icon = _trayIcon,
+            Text = TrayText(),
             Visible = true,
             ContextMenuStrip = menu
         };
         _tray.DoubleClick += (_, _) => OpenArchiveWindow();
     }
+
+    private string TrayText() => _hotkey?.ChordFor("region") is { } main
+        ? Truncate($"esgee — {main} to capture", 63)
+        : "esgee — screenshots land here";
+
+    /// <summary>Puts chords another app holds in front of the user: a badge on
+    /// the tray icon, the tooltip, a menu line (click = retry now), and one
+    /// notification per chord per run naming what still works. A lost chord
+    /// otherwise looks exactly like esgee not running. Clears itself when
+    /// HotkeyManager takes the chord back.</summary>
+    private void UpdateHotkeyWarning()
+    {
+        if (_hotkey is null || _hotkeyWarning is null || _hotkeyWarningSeparator is null) return;
+
+        var missing = _hotkey.Unavailable;
+        if (missing.Count == 0)
+        {
+            _tray.Icon = _trayIcon;
+            _tray.Text = TrayText();
+            _hotkeyWarning.Visible = _hotkeyWarningSeparator.Visible = false;
+            return;
+        }
+
+        var lost = missing.Count == 1
+            ? $"{missing[0].Chord} is in use by another app"
+            : $"{missing.Count} hotkeys are in use by other apps";
+        _tray.Icon = _trayIconWarning ??= MakeWarningIcon(_trayIcon!);
+        _tray.Text = Truncate($"esgee — {lost}", 63);
+        _hotkeyWarning.Text = $"⚠ {lost} — retry now";
+        _hotkeyWarning.ToolTipText = string.Join("\n", missing.Select(m => $"{m.Chord} → {ActionName(m.Action)}"));
+        _hotkeyWarning.Visible = _hotkeyWarningSeparator.Visible = true;
+
+        var fresh = missing.Where(m => _hotkeyNoticeShown.Add(m.Chord)).ToList();
+        if (fresh.Count == 0) return;
+
+        // Say what still works: a backup chord where the action has one, the
+        // tray menu otherwise.
+        var lines = fresh
+            .Select(m => _hotkey.ChordFor(m.Action) is { } alt
+                ? $"{ActionName(m.Action)} still works with {alt}." : null)
+            .OfType<string>().ToList();
+        var stranded = fresh.Where(m => _hotkey.ChordFor(m.Action) is null).ToList();
+        if (stranded.Count > 0)
+            lines.Add(stranded.Count == 1 ? $"{ActionName(stranded[0].Action)} is in the tray menu meanwhile."
+                : lines.Count == 0 ? "Those captures are in the tray menu meanwhile."
+                : "The rest are in the tray menu meanwhile.");
+        lines.Add(fresh.Count == 1 ? $"esgee takes {fresh[0].Chord} back as soon as it's free."
+            : "esgee takes them back as soon as they're free.");
+
+        _tray.ShowBalloonTip(10_000,
+            Truncate(fresh.Count == 1 ? $"{fresh[0].Chord} is in use by another app"
+                : $"{fresh.Count} esgee hotkeys are in use by other apps", 63),
+            Truncate(string.Join(" ", lines), 255),
+            Forms.ToolTipIcon.Warning);
+        Log.Info($"tray: hotkey warning shown for {string.Join(", ", fresh.Select(m => m.Chord))}");
+    }
+
+    private static string ActionName(string action) => action switch
+    {
+        "region" => "Region capture",
+        "screen" => "Full-screen capture",
+        "last" => "Repeat last region",
+        "timer" => "Timed capture",
+        "record" => "Recording",
+        _ => action,
+    };
 
     /// <summary>The Peers submenu: live on/off state, the two halves of PIN
     /// pairing, and the off switch. State text refreshes each time the tray
@@ -837,6 +937,33 @@ public partial class App : Application
         var hicon = bmp.GetHicon();
         using var tmp = Icon.FromHandle(hicon);
         return (Icon)tmp.Clone(); // clone so the HICON can be released with the bitmap
+    }
+
+    /// <summary>The tray icon with an amber dot bottom-right: "something needs
+    /// a look". Drawn from whatever icon is live, so it matches the glass art.</summary>
+    private static Icon MakeWarningIcon(Icon source)
+    {
+        using var bmp = new Bitmap(32, 32);
+        using (var g = Graphics.FromImage(bmp))
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.DrawIcon(source, new Rectangle(0, 0, 32, 32));
+            using var rim = new SolidBrush(Color.FromArgb(0x1E, 0x1E, 0x24));
+            using var dot = new SolidBrush(Color.FromArgb(0xFF, 0xB3, 0x2E));
+            g.FillEllipse(rim, 16, 16, 16, 16);
+            g.FillEllipse(dot, 18.5f, 18.5f, 11, 11);
+        }
+
+        var hicon = bmp.GetHicon();
+        try
+        {
+            using var tmp = Icon.FromHandle(hicon);
+            return (Icon)tmp.Clone(); // Clone copies the image into a handle it owns
+        }
+        finally
+        {
+            Interop.Win32.DestroyIcon(hicon);
+        }
     }
 
     /// <summary>NotifyIcon.Text throws over 63 chars.</summary>

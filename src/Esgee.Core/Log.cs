@@ -44,7 +44,7 @@ public static class Log
             if (msg.Any(IsLineBreaker))
                 msg = string.Concat(msg.Select(c => IsLineBreaker(c) ? ' ' : c));
             lock (Gate)
-                File.AppendAllText(Path, $"{DateTimeOffset.Now:HH:mm:ss.fff} {level} {msg}{Environment.NewLine}");
+                File.AppendAllText(Path, $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss.fff} {level} {msg}{Environment.NewLine}");
         }
         catch { /* logging must never take the app down */ }
     }

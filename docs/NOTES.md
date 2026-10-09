@@ -262,17 +262,36 @@ this setting first.
 Chords are global `RegisterHotKey` registrations, so availability depends on
 what the shell and other resident apps already own. `Win+Shift+S` is the
 shell's own snip (its captures still reach the shelf via the clipboard
-watcher). On some machines many `Win+Shift+<letter>` chords are taken; a
-failed registration is logged, and any chord can be changed in settings. A
-quick probe loop over `RegisterHotKey` tells you what's free on a given
-machine.
+watcher). On some machines many `Win+Shift+<letter>` chords are taken, and any
+chord can be changed in settings. A quick probe loop over `RegisterHotKey`
+tells you what's free on a given machine.
+
+Who wins a contested chord is decided by startup order, so a chord can be
+free for weeks and then lost at one logon. On alphalfa, Win+Shift+C (the
+region chord) was taken by another app from the 2026-10-02 reboot on, and the
+only trace was a WARN line — which to the user looks exactly like "esgee
+isn't running." So a lost chord now: badges the tray icon (amber dot), says
+so in the tooltip and as the first tray-menu line (click = retry now), shows
+one notification per chord per run naming the fallback that still works,
+and is retried every 30 s (`HotkeyManager.RetryInterval`) until esgee takes
+it back (`hotkey recovered:` in the log). The backup chords (Ctrl+Shift+S,
+PrintScreen) are retried too but never warned about. There's no API that
+names the app holding a chord.
 
 ### Remote desktop
 
-Remote-control clients (TeamViewer et al.) don't forward Win-key chords by
-default — enable the client's "send key combinations" option or Win+Shift
-hotkeys act on the local machine instead. Ctrl-based chords pass through
-regardless.
+Two directions, two problems:
+
+- **esgee on the remote machine, controlled from elsewhere:** remote-control
+  clients (TeamViewer et al.) don't forward Win-key chords by default.
+  Enable the client's "send key combinations" option, or the Win+Shift
+  hotkeys act on the local machine instead. Ctrl-based chords pass through
+  regardless.
+- **esgee on this machine, with a full-screen RDP window in front:** mstsc's
+  low-level keyboard hook forwards everything to the remote, so no esgee
+  hotkey fires and the tray is hidden. Designs for a fix are in
+  [CAPTURE-ANYWHERE.md](CAPTURE-ANYWHERE.md): a hot corner first, then a
+  keyboard hook that outranks the client.
 
 ## Known gaps
 

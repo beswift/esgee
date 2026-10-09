@@ -10,6 +10,16 @@ local-first. Any feature that bogs that down is wrong even if it's useful.
 > [docs/MAC.md](MAC.md), goal 2 is [docs/SHARES.md](SHARES.md), and the
 > contract both stand on is [docs/PROTOCOL.md](PROTOCOL.md). Where those
 > disagree with the open questions below, they are the later thinking.
+>
+> **Added 2026-10-05** (from a status session with Ben):
+> [docs/CAPTURE-ANYWHERE.md](CAPTURE-ANYWHERE.md) — capture triggers that work
+> when the keyboard belongs to someone else (Remote Desktop, VMs): a hot
+> corner first, then a keyboard hook that outranks the remote client.
+> [docs/PROJECTS.md](PROJECTS.md) — an active project files every capture
+> (plus an optional note) into a folder agents read, with a Claude Code hook
+> as the payoff. It also assesses Tailscale's Tailcat as a transport for
+> lending a project to agents outside the tailnet. Both are "goal 3, agent
+> side" work and small enough to run ahead of team shares.
 
 ## Context: how the app is actually used today
 
@@ -105,6 +115,12 @@ If team shares land well, shared+annotated captures become **triggers**:
 2. Team shares + annotation/traceability
 3. Workflow triggers + MCP server (MCP could jump the queue — it's small,
    independent, and serves the primary agent-feeding workflow today)
+
+Revisited 2026-10-05: the Mac app is built and running on blackbook, but it
+never joined the mesh (it answers on the peer port with a different token —
+see the 2026-10-05 handoff). Ben's daily friction now is capture triggers
+(Remote Desktop) and the paste step into agents, so CAPTURE-ANYWHERE.md and
+PROJECTS.md are the proposed next steps, with team shares after them.
 
 ## Non-negotiables carried from the current app
 
