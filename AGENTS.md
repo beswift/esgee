@@ -18,6 +18,20 @@ tools. Captures are plain PNG/MP4/GIF under `%USERPROFILE%\esgee\yyyy\MM\`.
 The index lives beside them (`index.db`, SQLite/FTS5, WAL — safe to read while
 the app runs).
 
+More verbs (2026-11, see docs/INTEGRATIONS.md):
+
+```
+esgee --latest [n] [--from any|local|MACHINE]  # newest across ALL the user's machines, as local paths
+esgee --capture screen|last|region --wait      # take a capture now; prints "ok <id> <path>"
+esgee --mcp                                    # stdio MCP server (latest/search/get/take_screenshot/projects)
+esgee --projects                               # projects; captures land in <folder>/.esgee/captures + inbox.jsonl
+```
+
+If the working directory is inside an esgee project, `.esgee/inbox.jsonl` and
+the `.md` sidecars next to each capture say what the user captured and why
+(notes, window, machine) — read those before asking the user to paste
+screenshots.
+
 Every verb accepts `--archive-root <path>` to target a different archive.
 With peers enabled (see README "Peers & sync"), other machines' archives are
 one authenticated HTTP hop away: `GET http://<tailscale-ip>:43117/search?q=…`

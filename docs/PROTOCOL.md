@@ -113,8 +113,10 @@ Defined capabilities:
 | `share` | Serves the share routes; enforces per-member identity |
 | `annotate` | Accepts annotation and comment writes |
 | `record` | Archive may contain `kind: "video"` items with GIF siblings |
+| `projects` | Serves `GET /projects` and files ingested captures that name one of its projects |
 
-The Windows implementation answers `["peer", "record"]`. The share node
+The Windows implementation answers `["peer", "record", "projects"]` (2026-11;
+`["peer", "record"]` before). The share node
 answers `["share", "annotate"]` — comment writes shipped first; the
 annotation-layer route is still designed-only and answers 404 until it lands,
 which additive-tolerant clients must handle anyway.
@@ -133,6 +135,8 @@ GET  /file/{id}     the original PNG/MP4
 POST /ingest        multipart/form-data: "meta" JSON + "file" bytes
                     (+ optional "gif" / "thumb" parts for recordings)
 POST /pair          {pin, machine} → {token, machine}
+GET  /projects      [{name, captures}] — projects that live on this machine
+                    (capability "projects"; older peers 404 → treat as none)
 ```
 
 ### Shot metadata
@@ -190,6 +194,15 @@ which happened:
 
 A duplicate is a success, not an error. Callers may mark the item pushed and
 move on.
+
+**Project routing** (capability `projects`, all fields optional and ignored
+by older receivers): the meta part may carry `project` (a project name on the
+receiver), `note`, `window_title`, and `process_name`. The receiver files the
+capture into that project — even when the ingest deduplicated — writing the
+note and window context into the project's sidecar; an unknown project name
+leaves the capture in the archive only. Re-sending the same capture with a
+`note` updates the note. Share pushes never set these fields (window context
+is personal; it stays within your own machines).
 
 ### Pairing
 

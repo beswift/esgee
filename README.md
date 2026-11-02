@@ -19,6 +19,14 @@ text that was on screen**.
   iterate on a UI.
 - **Multi-machine** — pair your PCs with a 6-digit PIN and browse, search,
   pull, and push captures between them — entirely inside your own tailnet.
+- **Capture from anywhere** — hot corner (works over full-screen Remote
+  Desktop), right-click menu, Start-menu actions, a mouse button, the
+  archive's **+**, or `esgee --capture region`.
+- **Agents see your screenshots** — an MCP server for Claude Code / Codex
+  (latest capture from *any* of your machines, screen-text search, take a
+  screenshot), plus **projects** that file captures straight into a repo and
+  announce them to Claude on your next message.
+  [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md)
 
 Local-first: nothing leaves your machine unless you enable
 [Peers](#peers--sync) — and then data moves only between your own machines,
@@ -122,11 +130,17 @@ archive is plain files plus a CLI:
 
 ```
 esgee --search "<text that was on screen>"   # returns matching file paths
-esgee --recent <n>                           # newest captures
+esgee --recent <n>                           # newest captures (this machine)
+esgee --latest [n] [--from any|MACHINE]      # newest across all your machines
+esgee --capture screen --wait                # take one, print its path
 ```
 
 Point an agent at these and it can retrieve "that error dialog from last
-Tuesday" by content. See [AGENTS.md](AGENTS.md) for repo conventions if
+Tuesday" by content. Better: give it the MCP server
+(`claude mcp add --scope user --transport stdio esgee -- "<path to esgee.exe>" --mcp`;
+tray → Project ▸ *Copy agent setup* has the exact commands for Claude Code and
+Codex), and use **projects** so new captures announce themselves to Claude —
+see [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md). See [AGENTS.md](AGENTS.md) for repo conventions if
 you're pointing an agent at the codebase itself.
 
 ## Building from source

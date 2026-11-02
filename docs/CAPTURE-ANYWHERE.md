@@ -1,7 +1,10 @@
 # Capture anywhere — Remote Desktop and keyboard-grabbing windows
 
-Design, 2026-10-05. Status: **proposed, nothing built.** Pressure-test before
-building; the order at the bottom is a recommendation, not a decision.
+Design, 2026-10-05. Status (2026-11-02): **option 1 (hot corner) built** on
+branch `integrations`, on by default, plus a mouse-button route (Logi Options+
+launching a Start action — no keystrokes, so RDP can't intercept it). Option 2
+(keyboard hook) is still a spike; option 3 is still untested. See
+[INTEGRATIONS.md](INTEGRATIONS.md).
 
 ## The problem
 

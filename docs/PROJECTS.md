@@ -1,7 +1,11 @@
 # Projects — captures that go straight to where the work is
 
-Design, 2026-10-05. Status: **proposed, nothing built.** Open questions for
-Ben are near the bottom, each with a recommendation.
+Design, 2026-10-05. Status (2026-11-02): **built on branch `integrations`**
+with the recommended answers to every open question below — repo-local
+`.esgee/`, click-to-note on cards (the dedicated capture-with-note chord is not
+built yet), clipboard unchanged, and cross-machine routing done via
+`name@MACHINE` rather than synced project rows. How it works now:
+[INTEGRATIONS.md](INTEGRATIONS.md). Tailcat lending is still a spike.
 
 ## Why
 

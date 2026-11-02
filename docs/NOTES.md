@@ -293,6 +293,18 @@ Two directions, two problems:
   [CAPTURE-ANYWHERE.md](CAPTURE-ANYWHERE.md): a hot corner first, then a
   keyboard hook that outranks the client.
 
+### The command channel, and stdin in a WinExe
+
+Every non-hotkey trigger (right-click menu, Start actions, mouse buttons, the
+archive's +, agents) goes through one named pipe into the resident
+(`CommandChannel`), and the CLI side is handled in `Program.Main` before WPF
+starts so a capture launched from Explorer doesn't pay WPF's startup. Two
+traps met building it: `Console.In` in a GUI-subsystem exe reads **empty**
+even when stdin is redirected — read `Console.OpenStandardInput()` instead
+(the MCP server and the Claude Code hook both do); and a freshly launched
+test instance can briefly own the foreground through its message-only hotkey
+window, so window-context tests need a real app in front.
+
 ## Known gaps
 
 - Shelf/overlay anchor to the primary display work area; multi-monitor
