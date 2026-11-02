@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media.Imaging;
@@ -130,6 +131,12 @@ public partial class ArchiveWindow : Window
                 e.Handled = true;
                 return;
             }
+            if (e.Key == Key.N && Keyboard.Modifiers == ModifierKeys.Control)
+            {
+                RunCapture("region");
+                e.Handled = true;
+                return;
+            }
             if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
             {
                 SearchBox.Focus();
@@ -161,6 +168,62 @@ public partial class ArchiveWindow : Window
     {
         base.OnSourceInitialized(e);
         Win32.UseDarkTitleBar(new WindowInteropHelper(this).Handle);
+    }
+
+    private void OnNewCapture(object sender, RoutedEventArgs e)
+    {
+        var menu = new ContextMenu { PlacementTarget = NewCaptureBtn, Placement = PlacementMode.Bottom };
+        void Add(string header, string mode, string chord)
+        {
+            var item = new MenuItem { Header = header, InputGestureText = chord };
+            item.Click += (_, _) => RunCapture(mode);
+            menu.Items.Add(item);
+        }
+
+        Add("Region", "region", "Ctrl+N");
+        Add("Screen", "screen", _settings.FullscreenHotkey);
+        Add("Last region", "last", _settings.LastRegionHotkey);
+        Add($"Timed ({Math.Clamp(_settings.TimerSeconds, 1, 60)}s)", "timer", _settings.TimerHotkey);
+        menu.Items.Add(new Separator());
+        Add("Record", "record", _settings.RecordHotkey);
+        menu.IsOpen = true;
+    }
+
+    /// <summary>
+    /// Runs a capture through the resident (this window is often its own
+    /// `--archive` process). The window steps out of the way first — it must
+    /// not be in the frozen frame — and comes back when the capture is saved
+    /// or cancelled; live refresh then puts the new tile first. Recording
+    /// minimizes instead: it runs until the user stops it.
+    /// </summary>
+    private async void RunCapture(string mode)
+    {
+        var recording = mode == "record";
+        if (recording) WindowState = WindowState.Minimized;
+        else
+        {
+            Hide();
+            await Task.Delay(150); // let the compositor drop the window before the grab
+        }
+
+        try
+        {
+            var reply = await CommandChannel.SendEnsuringResidentAsync(
+                recording ? "record" : $"capture {mode} wait", TimeSpan.FromMinutes(4));
+            Log.Info($"archive: new {mode} -> {reply ?? "no resident"}");
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"archive: new {mode} failed: {ex.Message}");
+        }
+        finally
+        {
+            if (!recording)
+            {
+                Show();
+                Activate();
+            }
+        }
     }
 
     private void OnSearchChanged(object sender, TextChangedEventArgs e)

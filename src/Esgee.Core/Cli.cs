@@ -25,7 +25,7 @@ public static partial class Cli
         if (args.Length == 0) return false;
 
         var verb = args[0].TrimStart('-').ToLowerInvariant();
-        if (verb is not ("search" or "recent" or "doctor")) return false;
+        if (verb is not ("search" or "recent" or "doctor" or "latest")) return false;
 
         // A WinExe host has no console of its own; borrow the calling shell's.
         // (Harmless no-op for the node — a real console app already has one.)
@@ -38,6 +38,12 @@ public static partial class Cli
             if (verb == "doctor")
             {
                 Doctor(store, settings);
+                return true;
+            }
+
+            if (verb == "latest")
+            {
+                Latest(store, settings, args);
                 return true;
             }
 
@@ -90,6 +96,35 @@ public static partial class Cli
     /// groups (the double-shot signature), and a digest of the local log. Users
     /// can paste the output into a bug report; nothing is ever transmitted.
     /// </summary>
+    /// <summary>
+    /// `esgee --latest [n] [--from any|local|MACHINE]` — the newest captures
+    /// across the whole mesh, each as a real local path (remote ones are pulled
+    /// into the peer cache first). The one-liner an agent on SwiftHub runs to
+    /// see what was just grabbed on alphalfa.
+    /// </summary>
+    private static void Latest(ShotStore store, Settings settings, string[] args)
+    {
+        var count = args.Skip(1).Select(a => int.TryParse(a, out var n) ? n : 0).FirstOrDefault(n => n > 0);
+        var fromAt = Array.FindIndex(args, a => a.TrimStart('-').Equals("from", StringComparison.OrdinalIgnoreCase));
+        var from = fromAt >= 0 && fromAt + 1 < args.Length ? args[fromAt + 1] : null;
+
+        var mesh = new Peers.Mesh(store, settings);
+        var shots = mesh.RecentAsync(Math.Clamp(count == 0 ? 1 : count, 1, 50), from).GetAwaiter().GetResult();
+        if (shots.Count == 0)
+        {
+            Console.WriteLine("no captures");
+            return;
+        }
+
+        foreach (var shot in shots)
+        {
+            string path;
+            try { path = mesh.MaterializeAsync(shot).GetAwaiter().GetResult(); }
+            catch (Exception ex) { path = $"(unavailable: {ex.Message})"; }
+            Console.WriteLine($"{shot.TakenAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}  {shot.Ref,-18} {shot.Width}x{shot.Height}  {path}");
+        }
+    }
+
     private static void Doctor(ShotStore store, Settings settings)
     {
         Console.WriteLine($"esgee v{AppVersion.Current}");

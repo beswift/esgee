@@ -70,6 +70,30 @@ public partial class ShelfWindow : Window
         if (!IsVisible) Show();
     }
 
+    /// <summary>Shows the project a shot was filed into on its card, with the ✎
+    /// note affordance. No-op when the card already left.</summary>
+    public void MarkFiled(long shotId, string label, Action<string?> onNote)
+    {
+        var card = Cards.Children.OfType<ShotCard>().LastOrDefault(c => c.Shot.Id == shotId && !c.IsLeaving);
+        if (card is null) return;
+        card.NoteEditing -= OnNoteEditing;
+        card.NoteEditing += OnNoteEditing;
+        card.ShowProject(label, onNote);
+    }
+
+    /// <summary>The one time the shelf may take focus: while a note is being
+    /// typed. Activation is handed back as soon as the editor closes.</summary>
+    private void OnNoteEditing(ShotCard card, bool editing)
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (editing)
+        {
+            Win32.AllowActivate(hwnd);
+            Activate();
+        }
+        else Win32.MakeNoActivate(hwnd);
+    }
+
     private void Remove(ShotCard card)
     {
         Cards.Children.Remove(card);

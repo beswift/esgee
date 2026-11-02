@@ -1,10 +1,12 @@
 using System.Diagnostics;
+using System.IO;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows;
 using Esgee.Capture;
 using Esgee.Ocr;
 using Esgee.Peers;
+using Esgee.Projects;
 using Esgee.Shares;
 using Esgee.Store;
 using Esgee.Ui;
@@ -23,6 +25,9 @@ public partial class App : Application
     private Interop.ClipboardService _clipboard = null!;
     private OcrIndexer? _ocr;
     private HotkeyManager? _hotkey;
+    private CommandChannel.Server? _commands;
+    private Interop.WindowContext.Snapshot _pendingContext;
+    private Mesh? _mesh;
     private CaptureController? _capture;
     private RecordController? _record;
     private ArchiveWindow? _archive;
@@ -192,6 +197,7 @@ public partial class App : Application
         ]);
         _hotkey.Pressed += action =>
         {
+            _pendingContext = Interop.WindowContext.Foreground(); // before the overlay takes focus
             switch (action)
             {
                 case "region": _capture.Begin(); break;
@@ -213,6 +219,7 @@ public partial class App : Application
         BuildTray();
         UpdateHotkeyWarning();
         _hotkey.Changed += UpdateHotkeyWarning;
+        _commands = new CommandChannel.Server(HandleCommandAsync);
         // Managed installs autostart by default — a resident that went away
         // with the session (logoff before its quiet window) has to come back at
         // the next logon, and a machine without the Run entry stayed dark
@@ -222,6 +229,22 @@ public partial class App : Application
             if (!Autostart.IsEnabled) Autostart.Set(true);
             _settings.AutostartConfigured = true;
             _settings.Save();
+        }
+        // Right-click menu + Start actions: on by default for managed installs
+        // (once), and re-pointed at this exe if they name a different one.
+        if (_update.IsInstalled && Environment.ProcessPath is { } exe)
+        {
+            if (!_settings.ShellMenuConfigured)
+            {
+                ShellMenu.Set(true, exe);
+                _settings.ShellMenuConfigured = true;
+                _settings.Save();
+            }
+            else if (ShellMenu.IsEnabled &&
+                     !string.Equals(ShellMenu.RegisteredExe, exe, StringComparison.OrdinalIgnoreCase))
+            {
+                ShellMenu.Set(true, exe);
+            }
         }
 
         _update.StartBackgroundChecks(quietForRestart: () =>
@@ -317,6 +340,12 @@ public partial class App : Application
         // Reserve before encoding/storage so a slow older capture can never
         // overwrite a newer user clipboard intent after completing late.
         var clipboardIntent = toClipboard ? _clipboard.ReserveIntent() : default;
+        // Our own captures use the window that was in front when the hotkey
+        // fired (the overlay owns the foreground by now); watcher captures
+        // (Win+Shift+S, other tools) use whatever is in front as they land.
+        var context = toClipboard && _pendingContext.FreshWithin(TimeSpan.FromMinutes(5))
+            ? _pendingContext : Interop.WindowContext.Foreground();
+        if (toClipboard) _pendingContext = default;
         try
         {
             // Encoding and hashing an ultrawide grab is tens of milliseconds;
@@ -324,12 +353,16 @@ public partial class App : Application
             var shot = await Task.Run(() =>
             {
                 var png = capture.ToPng();
-                return _store.Add(png, capture.Width, capture.Height, capture.TakenAt);
+                var saved = _store.Add(png, capture.Width, capture.Height, capture.TakenAt);
+                _store.SetContext(saved.Id, context.Title, context.Process);
+                return saved;
             });
 
             _shelf.Push(shot);
+            if (toClipboard) ShotSaved?.Invoke(shot); // our own capture paths only, not the watcher
             _ocr?.Enqueue(shot);
             _sync?.Enqueue(shot.Id); // non-blocking channel write — never delays capture
+            FileIntoActiveProject(shot);
 
             if (toClipboard)
             {
@@ -363,6 +396,7 @@ public partial class App : Application
 
             _shelf.Push(shot);
             _sync?.Enqueue(shot.Id);
+            FileIntoActiveProject(shot);
 
             // CF_HDROP with the GIF when there is one (the paste-anywhere pick),
             // else the MP4 — same choice DragSource makes for drag-out.
@@ -373,6 +407,344 @@ public partial class App : Application
         catch (Exception ex)
         {
             Log.Error($"recording pipeline failed: {ex}");
+        }
+    }
+
+    // ---- projects (docs/PROJECTS.md) -----------------------------------------
+
+    /// <summary>Files a just-saved shot into the active project, entirely off
+    /// the capture path: local projects get a hard link + sidecar + inbox line;
+    /// a "name@MACHINE" project is pushed to that machine and filed there.
+    /// The card shows where it went and offers a note.</summary>
+    private void FileIntoActiveProject(Shot shot)
+    {
+        var active = _settings.ActiveProject;
+        if (string.IsNullOrWhiteSpace(active)) return;
+
+        var at = active.LastIndexOf('@');
+        if (at > 0)
+        {
+            var (name, machine) = (active[..at], active[(at + 1)..]);
+            _shelf.MarkFiled(shot.Id, $"{name} · {machine}", note => _ = PushToRemoteProjectAsync(shot, name, machine, note));
+            _ = PushToRemoteProjectAsync(shot, name, machine, null);
+            return;
+        }
+
+        if (_store.ProjectByName(active) is not { } project)
+        {
+            Log.Warn($"project: active project '{active}' no longer exists; not filing shot {shot.Id}");
+            return;
+        }
+
+        _shelf.MarkFiled(shot.Id, project.Name, note => Task.Run(() =>
+        {
+            try { ProjectHub.SetNote(_store, project, shot, note, AppIdentity.Machine); }
+            catch (Exception ex) { Log.Error($"project {project.Name}: note failed: {ex.Message}"); }
+        }));
+        _ = Task.Run(async () =>
+        {
+            try { await ProjectHub.FileAsync(_store, project, shot, null, AppIdentity.Machine); }
+            catch (Exception ex) { Log.Error($"project {project.Name}: filing shot {shot.Id} failed: {ex.Message}"); }
+        });
+    }
+
+    /// <summary>Push to a project that lives on another machine: wait briefly
+    /// for local OCR so the far sidecar gets screen text, then /ingest with the
+    /// project named. Re-sent with the note when one is added (the receiver
+    /// dedupes by sha256 and just updates the note).</summary>
+    private async Task PushToRemoteProjectAsync(Shot shot, string project, string machine, string? note)
+    {
+        try
+        {
+            if (!shot.IsVideo)
+            {
+                var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(8);
+                while (!_store.GetOcr(shot.Id).Done && DateTime.UtcNow < deadline) await Task.Delay(300);
+            }
+
+            _mesh ??= new Mesh(_store, _settings);
+            var peer = (await _mesh.PeersAsync()).FirstOrDefault(p =>
+                p.Ping.Machine.Equals(machine, StringComparison.OrdinalIgnoreCase) ||
+                p.Info.Name.Equals(machine, StringComparison.OrdinalIgnoreCase));
+            if (peer.Info is null) peer = (await _mesh.PeersAsync(refresh: true)).FirstOrDefault(p =>
+                p.Ping.Machine.Equals(machine, StringComparison.OrdinalIgnoreCase));
+            if (peer.Info is null)
+            {
+                Log.Warn($"project {project}@{machine}: {machine} unreachable; shot {shot.Id} stays local");
+                return;
+            }
+
+            var (ocrDone, ocrText, engine) = _store.GetOcr(shot.Id);
+            var (window, app) = _store.GetContext(shot.Id);
+            var meta = new IngestMeta(
+                shot.Sha256, shot.TakenAt.ToString("o"), shot.Width, shot.Height, shot.Kind, shot.DurationMs,
+                ocrDone ? ocrText ?? "" : null, engine.Length > 0 ? engine : null,
+                shot.Origin.Length > 0 ? shot.Origin : AppIdentity.Machine, shot.FileName,
+                Project: project, Note: note, WindowTitle: window, ProcessName: app);
+
+            using var client = new PeerClient(peer.Info, _settings.PeerToken);
+            var result = await client.IngestAsync(meta, shot.Path, shot.GifPath,
+                shot.IsVideo && File.Exists(shot.ThumbPath) ? shot.ThumbPath : null);
+            Log.Info($"project {project}@{machine}: pushed shot {shot.Id} (remote id {result.Id}" +
+                     $"{(result.Duplicate ? ", already there" : "")}{(note is null ? "" : ", with note")})");
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"project {project}@{machine}: push of shot {shot.Id} failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>Makes a project active ("" = none). Local names, or
+    /// "name@MACHINE" for a project another machine owns.</summary>
+    private string SetActiveProject(string name)
+    {
+        name = name.Trim();
+        if (name.Equals("none", StringComparison.OrdinalIgnoreCase)) name = "";
+        if (name.Length > 0 && !name.Contains('@'))
+        {
+            if (_store.ProjectByName(name) is not { } p) return $"error no project named '{name}'";
+            name = p.Name;
+        }
+
+        _settings.ActiveProject = name;
+        _settings.Save();
+        _tray.Text = TrayText();
+        Log.Info(name.Length == 0 ? "project: none active" : $"project: '{name}' active");
+        return name.Length == 0 ? "ok no project" : $"ok {name}";
+    }
+
+    /// <summary>Projects on other machines, fetched in the background when the
+    /// tray menu opens (throttled) so opening it never waits on the network.</summary>
+    private List<(string Machine, ProjectDto Project)> _remoteProjects = [];
+    private DateTime _remoteProjectsAt = DateTime.MinValue;
+
+    private void RefreshRemoteProjects()
+    {
+        if (string.IsNullOrEmpty(_settings.PeerToken) ||
+            DateTime.UtcNow - _remoteProjectsAt < TimeSpan.FromSeconds(30)) return;
+        _remoteProjectsAt = DateTime.UtcNow;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                _mesh ??= new Mesh(_store, _settings);
+                var peers = await _mesh.PeersAsync();
+                var lists = await Task.WhenAll(peers
+                    .Where(p => p.Ping.EffectiveCapabilities.Contains("projects"))
+                    .Select(async p =>
+                    {
+                        try
+                        {
+                            using var client = new PeerClient(p.Info, _settings.PeerToken);
+                            var projects = await client.ProjectsAsync().WaitAsync(TimeSpan.FromSeconds(4));
+                            return projects.Select(dto => (p.Ping.Machine, dto)).ToList();
+                        }
+                        catch { return []; }
+                    }));
+                _remoteProjects = [.. lists.SelectMany(l => l)];
+            }
+            catch (Exception ex) { Log.Warn($"project: remote list failed: {ex.Message}"); }
+        });
+    }
+
+    private Forms.ToolStripMenuItem BuildProjectMenu(Forms.ContextMenuStrip menu)
+    {
+        var root = new Forms.ToolStripMenuItem("Project");
+
+        void Rebuild()
+        {
+            RefreshRemoteProjects();
+            var active = _settings.ActiveProject;
+            root.Text = active.Length == 0 ? "Project: none" : $"Project: {active.Replace("@", " · ")}";
+            root.DropDownItems.Clear();
+
+            Forms.ToolStripMenuItem Pick(string label, string value) =>
+                new(label, null, (_, _) => SetActiveProject(value))
+                {
+                    Checked = string.Equals(active, value, StringComparison.OrdinalIgnoreCase),
+                };
+
+            root.DropDownItems.Add(Pick("None", ""));
+            var local = _store.Projects();
+            if (local.Count > 0 || _remoteProjects.Count > 0) root.DropDownItems.Add(new Forms.ToolStripSeparator());
+            foreach (var p in local) root.DropDownItems.Add(Pick(p.Name, p.Name));
+            foreach (var (machine, p) in _remoteProjects.OrderBy(r => r.Project.Name))
+                root.DropDownItems.Add(Pick($"{p.Name}  ·  {machine}", $"{p.Name}@{machine}"));
+
+            root.DropDownItems.Add(new Forms.ToolStripSeparator());
+            root.DropDownItems.Add(new Forms.ToolStripMenuItem("New project from folder…", null, (_, _) => NewProjectFromFolder()));
+
+            if (active.Length > 0 && !active.Contains('@') && _store.ProjectByName(active) is { } current)
+            {
+                root.DropDownItems.Add(new Forms.ToolStripMenuItem("Open project captures", null, (_, _) =>
+                {
+                    Directory.CreateDirectory(current.CapturesDir);
+                    Process.Start(new ProcessStartInfo("explorer.exe", $"\"{current.CapturesDir}\"") { UseShellExecute = true });
+                }));
+                root.DropDownItems.Add(new Forms.ToolStripMenuItem("Connect to Claude Code", null, (_, _) =>
+                {
+                    try
+                    {
+                        var file = ProjectHub.ConnectClaudeCode(current, Environment.ProcessPath!);
+                        _tray.ShowBalloonTip(6000, $"{current.Name} is connected to Claude Code",
+                            "New captures will be announced to Claude in this repo on your next message.",
+                            Forms.ToolTipIcon.Info);
+                        Log.Info($"project {current.Name}: connected ({file})");
+                    }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show($"Couldn't write the Claude Code hook:\n{ex.Message}", "esgee");
+                    }
+                })
+                { ToolTipText = "Adds a prompt hook to .claude/settings.local.json in the project folder (local only, not committed)." });
+            }
+            root.DropDownItems.Add(new Forms.ToolStripMenuItem("Copy agent setup (MCP)", null, (_, _) => CopyAgentSetup())
+            {
+                ToolTipText = "Copies the commands that give Claude Code and Codex esgee's tools: latest capture from any machine, screen-text search, take a screenshot.",
+            });
+        }
+
+        Rebuild();
+        menu.Opening += (_, _) => Rebuild();
+        return root;
+    }
+
+    private void NewProjectFromFolder()
+    {
+        using var dialog = new Forms.FolderBrowserDialog
+        {
+            Description = "Pick the project folder (usually a repo). Captures go to <folder>\\.esgee\\captures.",
+            UseDescriptionForTitle = true,
+        };
+        if (dialog.ShowDialog() != Forms.DialogResult.OK) return;
+
+        var folder = dialog.SelectedPath;
+        var project = _store.SaveProject(Path.GetFileName(folder.TrimEnd('\\')), folder);
+        SetActiveProject(project.Name);
+        _tray.ShowBalloonTip(6000, $"Project: {project.Name}",
+            $"New captures are also filed into {project.CapturesDir}.", Forms.ToolTipIcon.Info);
+    }
+
+    private void CopyAgentSetup()
+    {
+        var exe = Environment.ProcessPath!;
+        var text =
+            "# Claude Code (all projects):\n" +
+            $"claude mcp add --scope user --transport stdio esgee -- \"{exe}\" --mcp\n\n" +
+            "# Codex: add to ~/.codex/config.toml\n" +
+            "[mcp_servers.esgee]\n" +
+            $"command = '{exe}'\n" +
+            "args = [\"--mcp\"]\n";
+        try
+        {
+            System.Windows.Clipboard.SetText(text);
+            _tray.ShowBalloonTip(6000, "Agent setup copied",
+                "Paste into a terminal (Claude Code) or ~/.codex/config.toml (Codex).", Forms.ToolTipIcon.Info);
+        }
+        catch (Exception ex) { Log.Warn($"copy agent setup failed: {ex.Message}"); }
+    }
+
+    /// <summary>Raised on the UI thread when one of esgee's own capture paths
+    /// (not the clipboard watcher) has saved a shot — how a command-channel
+    /// "capture … wait" learns which shot it produced.</summary>
+    private event Action<Shot>? ShotSaved;
+
+    /// <summary>Command-channel verbs (grammar in CommandChannel). Called on a
+    /// pipe thread; anything touching UI hops to the dispatcher.</summary>
+    private async Task<string> HandleCommandAsync(string line)
+    {
+        var words = line.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        switch (words[0].ToLowerInvariant())
+        {
+            case "ping":
+                return $"ok esgee {UpdateService.CurrentVersion}";
+
+            case "capture":
+                var mode = NormalizeCaptureMode(words.ElementAtOrDefault(1) ?? "region");
+                if (mode is null) return "error unknown capture mode (region|screen|last|timer)";
+                var wait = words.Skip(2).Any(w => w.Equals("wait", StringComparison.OrdinalIgnoreCase));
+                return await Dispatcher.InvokeAsync(() => CaptureForCommandAsync(mode, wait)).Task.Unwrap();
+
+            case "record":
+                return await Dispatcher.InvokeAsync(() =>
+                {
+                    if (_record is null) return "error recording unavailable";
+                    var wasRecording = _record.IsRecording;
+                    _record.Toggle();
+                    return wasRecording ? "ok stopping"
+                        : _record.IsRecording ? "ok started" : "error recording did not start (see esgee.log)";
+                });
+
+            case "archive":
+                await Dispatcher.InvokeAsync(OpenArchiveWindow);
+                return "ok";
+
+            case "project":
+                switch (words.ElementAtOrDefault(1)?.ToLowerInvariant())
+                {
+                    case "use":
+                        var name = string.Join(' ', words.Skip(2));
+                        return await Dispatcher.InvokeAsync(() => SetActiveProject(name.Length == 0 ? "none" : name));
+                    case "active" or null:
+                        return $"ok {(_settings.ActiveProject.Length == 0 ? "none" : _settings.ActiveProject)}";
+                    default:
+                        return "error usage: project use <name|none> | project active";
+                }
+
+            default:
+                return $"error unknown command '{words[0]}'";
+        }
+    }
+
+    internal static string? NormalizeCaptureMode(string word) => word.ToLowerInvariant() switch
+    {
+        "region" or "area" or "select" => "region",
+        "screen" or "full" or "fullscreen" => "screen",
+        "last" or "repeat" => "last",
+        "timer" or "timed" or "delay" => "timer",
+        _ => null,
+    };
+
+    /// <summary>Starts a capture for a command-channel client. With
+    /// <paramref name="wait"/>, answers once the pipeline has saved the shot
+    /// ("ok &lt;id&gt; &lt;path&gt;") or the flow went idle without one ("cancelled" —
+    /// Esc in the overlay). Instant modes never set Busy, so idle is measured
+    /// generously enough to cover an ultrawide encode on a loaded machine.</summary>
+    private async Task<string> CaptureForCommandAsync(string mode, bool wait)
+    {
+        if (_capture is null) return "error capture unavailable";
+        if (_capture.Busy) return "busy";
+
+        _pendingContext = Interop.WindowContext.Foreground();
+        var saved = new TaskCompletionSource<Shot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnSaved(Shot shot) => saved.TrySetResult(shot);
+        if (wait) ShotSaved += OnSaved;
+        try
+        {
+            switch (mode)
+            {
+                case "region": _capture.Begin(); break;
+                case "screen": _capture.BeginFullscreen(); break;
+                case "last": _capture.BeginLastRegion(); break;
+                case "timer": _capture.BeginTimed(); break;
+            }
+            if (!wait) return "ok";
+
+            var limit = DateTime.UtcNow + (mode is "region" or "timer" ? TimeSpan.FromMinutes(3) : TimeSpan.FromSeconds(20));
+            var idle = TimeSpan.Zero;
+            while (DateTime.UtcNow < limit)
+            {
+                if (await Task.WhenAny(saved.Task, Task.Delay(100)) == saved.Task) break;
+                idle = _capture.Busy ? TimeSpan.Zero : idle + TimeSpan.FromMilliseconds(100);
+                if (idle > TimeSpan.FromSeconds(4)) break;
+            }
+            return saved.Task.IsCompletedSuccessfully
+                ? $"ok {saved.Task.Result.Id} {saved.Task.Result.Path}"
+                : "cancelled";
+        }
+        finally
+        {
+            if (wait) ShotSaved -= OnSaved;
         }
     }
 
@@ -436,6 +808,7 @@ public partial class App : Application
 
         menu.Items.Add("Search archive…", null, (_, _) => OpenArchiveWindow());
         menu.Items.Add("Open archive folder", null, (_, _) => OpenArchive());
+        menu.Items.Add(BuildProjectMenu(menu));
         menu.Items.Add(BuildPeersMenu(menu));
         menu.Items.Add(BuildSharesMenu(menu));
         menu.Items.Add("Clear shelf", null, (_, _) => _shelf.ClearAll());
@@ -470,6 +843,22 @@ public partial class App : Application
         startup.Click += (_, _) => Autostart.Set(startup.Checked);
         menu.Items.Add(startup);
 
+        var shellMenu = new Forms.ToolStripMenuItem("Right-click menu && Start actions")
+        {
+            CheckOnClick = true,
+            ToolTipText = "esgee ▸ Capture region / screen / record on the desktop and folder " +
+                          "right-click menu (Windows 11: under \"Show more options\"), plus " +
+                          "Start-menu actions you can search for or bind to a mouse button.",
+        };
+        menu.Opening += (_, _) => shellMenu.Checked = ShellMenu.IsEnabled;
+        shellMenu.Click += (_, _) =>
+        {
+            if (Environment.ProcessPath is { } exe) ShellMenu.Set(shellMenu.Checked, exe);
+            _settings.ShellMenuConfigured = true;
+            _settings.Save();
+        };
+        menu.Items.Add(shellMenu);
+
         menu.Items.Add("Edit settings", null, (_, _) => OpenSettings());
         menu.Items.Add($"Check for updates  (v{UpdateService.CurrentVersion})",
             null, async (_, _) => await CheckForUpdatesInteractive());
@@ -487,9 +876,13 @@ public partial class App : Application
         _tray.DoubleClick += (_, _) => OpenArchiveWindow();
     }
 
-    private string TrayText() => _hotkey?.ChordFor("region") is { } main
-        ? Truncate($"esgee — {main} to capture", 63)
-        : "esgee — screenshots land here";
+    private string TrayText()
+    {
+        var project = _settings.ActiveProject.Length > 0 ? $" → {_settings.ActiveProject.Replace("@", " · ")}" : "";
+        return _hotkey?.ChordFor("region") is { } main
+            ? Truncate($"esgee — {main} to capture{project}", 63)
+            : Truncate($"esgee — screenshots land here{project}", 63);
+    }
 
     /// <summary>Puts chords another app holds in front of the user: a badge on
     /// the tray icon, the tooltip, a menu line (click = retry now), and one
@@ -980,6 +1373,7 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        _commands?.Dispose();
         _record?.Dispose(); // finalizes any in-flight ffmpeg so the MP4 survives
         _peerServer?.Dispose();
         _sync?.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2));

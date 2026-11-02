@@ -81,6 +81,11 @@ public sealed class Settings
     /// the actual Run entry from then on, so disabling it sticks.</summary>
     public bool AutostartConfigured { get; set; }
 
+    /// <summary>Same one-time-default guard for the Explorer right-click menu
+    /// and Start-menu action shortcuts (on for managed installs); the tray
+    /// toggle owns them afterward.</summary>
+    public bool ShellMenuConfigured { get; set; }
+
     /// <summary>Recordings at or under this many seconds also get a GIF —
     /// the paste-anywhere artifact. Longer ones stay MP4-only. 0 disables GIFs.</summary>
     public int GifMaxSeconds { get; set; } = 15;
@@ -132,6 +137,12 @@ public sealed class Settings
     /// <summary>Name of the last-used share: the one a bare click on the card's
     /// share icon targets, and the first entry in every share menu.</summary>
     public string DefaultShare { get; set; } = "";
+
+    /// <summary>The project every capture is also filed into (docs/PROJECTS.md).
+    /// "" = none, which is exactly the pre-projects behavior. "name@MACHINE"
+    /// names a project that lives on another machine in the mesh: captures are
+    /// pushed there and filed on arrival.</summary>
+    public string ActiveProject { get; set; } = "";
 
     /// <summary>settings.json's location. ESGEE_SETTINGS overrides it — the
     /// same harness escape `--archive-root` gives the archive, so load/save

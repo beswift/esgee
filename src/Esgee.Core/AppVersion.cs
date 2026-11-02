@@ -14,3 +14,15 @@ public static class AppVersion
             ? $"{v.Major}.{v.Minor}.{v.Build}"
             : "0.0.0";
 }
+
+/// <summary>This machine's name as the mesh sees it. ESGEE_MACHINE overrides
+/// it for test harnesses — a second headless instance on the same PC can then
+/// play "another machine" (project routing, mesh queries) instead of being
+/// collapsed as self.</summary>
+public static class AppIdentity
+{
+    public static string Machine { get; } =
+        Environment.GetEnvironmentVariable("ESGEE_MACHINE") is { Length: > 0 } overridden
+            ? overridden
+            : Environment.MachineName;
+}

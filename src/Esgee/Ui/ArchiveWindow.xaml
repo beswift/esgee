@@ -18,7 +18,19 @@
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
+
+            <!-- New capture: region / screen / last / timed / record, the same
+                 verbs as the hotkeys, routed through the resident's command
+                 channel (this window may be a separate process). Ctrl+N = region. -->
+            <Border Grid.Column="2" Margin="10,0,0,0" Background="{StaticResource Surface}"
+                    BorderBrush="{StaticResource Hairline}" BorderThickness="1" CornerRadius="9">
+                <Button x:Name="NewCaptureBtn" Style="{StaticResource IconButton}"
+                        Width="38" Height="36" FontSize="15"
+                        Content="&#xE710;" FontFamily="Segoe Fluent Icons"
+                        ToolTip="New capture (Ctrl+N)" Click="OnNewCapture" />
+            </Border>
 
             <ComboBox x:Name="MachineBox" Grid.Column="0" MinWidth="140"
                       Margin="0,0,10,0" VerticalAlignment="Stretch"

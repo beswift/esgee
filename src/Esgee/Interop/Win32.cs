@@ -140,6 +140,15 @@ internal static partial class Win32
         SetWindowLongPtr(hwnd, GWL_EXSTYLE, (IntPtr)ex);
     }
 
+    /// <summary>Undoes NoActivate (keeps the tool-window style) — only while
+    /// the shelf hosts a text field the user clicked into.</summary>
+    public static void AllowActivate(IntPtr hwnd)
+    {
+        var ex = (long)GetWindowLongPtr(hwnd, GWL_EXSTYLE);
+        ex &= ~WS_EX_NOACTIVATE;
+        SetWindowLongPtr(hwnd, GWL_EXSTYLE, (IntPtr)ex);
+    }
+
     /// <summary>NoActivate plus click-through — for the countdown pill, which
     /// must never eat a click meant for the app under it.</summary>
     public static void MakeGhost(IntPtr hwnd)

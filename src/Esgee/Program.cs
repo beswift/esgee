@@ -24,7 +24,16 @@ public static class Program
             // --veloapp-updated. Use that moment to make sure a resident comes
             // back up, whichever version (and whichever bug) applied the update.
             .OnAfterUpdateFastCallback(v => UpdateService.RelaunchAfterUpdate(v.ToString()))
+            // Uninstall leaves no shell entries pointing at a deleted exe.
+            .OnBeforeUninstallFastCallback(_ => ShellMenu.Set(false, ""))
             .Run();
+
+        // Messages to the resident and the headless MCP loop never need WPF.
+        if (CommandCli.TryRun(args) is { } exitCode)
+        {
+            Environment.ExitCode = exitCode;
+            return;
+        }
 
         var app = new App();
         app.InitializeComponent();

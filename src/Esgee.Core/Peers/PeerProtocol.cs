@@ -65,9 +65,21 @@ public sealed record IngestMeta(
     string? OcrText,
     string? OcrEngineVersion,
     string? Origin,
-    string? FileName);
+    string? FileName,
+    // Project routing (2026-11, capability "projects"): file the capture into
+    // this project on arrival, with an optional note and the sender's window
+    // context for the sidecar. Older receivers ignore unknown fields, and
+    // share pushes never set them (shares don't carry window context).
+    string? Project = null,
+    string? Note = null,
+    string? WindowTitle = null,
+    string? ProcessName = null);
 
 public sealed record IngestResult(long Id, bool Duplicate);
+
+/// <summary>GET /projects item: a project that lives on that machine and can
+/// receive captures pushed with IngestMeta.Project.</summary>
+public sealed record ProjectDto(string Name, long Captures);
 
 /// <summary>POST /pair body: the PIN currently on the target machine's screen
 /// plus the requesting machine's name (so the pairing window can say who

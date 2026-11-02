@@ -34,7 +34,7 @@ public sealed class PeerServer : IDisposable
     // What this implementation serves (docs/PROTOCOL.md "Capability
     // negotiation"): the peer routes, over an archive that may hold
     // recordings. No share or annotate routes here yet.
-    private static readonly string[] Capabilities = ["peer", "record"];
+    private static readonly string[] Capabilities = ["peer", "record", "projects"];
 
     // Non-null only while a pairing window is open — the sole time POST /pair
     // is routed at all (closed, it falls through the token gate like any
@@ -202,7 +202,7 @@ public sealed class PeerServer : IDisposable
             Log.Info($"peers: /ping from {remote}");
             await WriteJsonAsync(stream, 200, new PingDto(
                 "esgee", AppVersion.Current, PeerProtocol.Version,
-                Environment.MachineName, _store.Count(), Capabilities));
+                AppIdentity.Machine, _store.Count(), Capabilities));
             return;
         }
 
@@ -307,6 +307,14 @@ public sealed class PeerServer : IDisposable
         if (req.Method == "POST" && path == "/ingest")
         {
             await HandleIngestAsync(stream, req, remote);
+            return;
+        }
+
+        if (req.Method == "GET" && path == "/projects")
+        {
+            var projects = _store.Projects().Select(p => new ProjectDto(p.Name, _store.MaxSeq(p.Id))).ToList();
+            Log.Info($"peers: /projects -> {projects.Count} from {remote}");
+            await WriteJsonAsync(stream, 200, projects);
             return;
         }
 
@@ -435,6 +443,24 @@ public sealed class PeerServer : IDisposable
             Log.Info($"peers: ingested {meta.Kind} {shot.Width}x{shot.Height} from " +
                      $"{meta.Origin ?? "?"} -> {shot.Path} (id {shot.Id}, " +
                      $"ocr {(meta.OcrText is null ? "pending" : $"imported from sidecar [{meta.OcrEngineVersion}]")})");
+        }
+
+        // Routed to one of this machine's projects (the sender's active project
+        // lives here). Filed even when deduplicated — the capture may already
+        // have arrived by ordinary sync.
+        if (!string.IsNullOrWhiteSpace(meta.Project))
+        {
+            if (_store.ProjectByName(meta.Project) is { } project)
+            {
+                _store.SetContext(shot.Id, meta.WindowTitle, meta.ProcessName);
+                var origin = meta.Origin ?? remote;
+                _ = Task.Run(async () =>
+                {
+                    try { await Projects.ProjectHub.FileAsync(_store, project, shot, meta.Note, origin); }
+                    catch (Exception ex) { Log.Error($"peers: filing shot {shot.Id} into {project.Name} failed: {ex.Message}"); }
+                });
+            }
+            else Log.Warn($"peers: ingest from {remote} names unknown project '{meta.Project}'; kept in archive only");
         }
 
         await WriteJsonAsync(stream, 200, new IngestResult(shot.Id, duplicate));

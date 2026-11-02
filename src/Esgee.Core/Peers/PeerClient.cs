@@ -76,6 +76,11 @@ public sealed class PeerClient : IDisposable
     public Task<ShotDto?> MetaAsync(long id)
         => _http.GetFromJsonAsync<ShotDto?>($"meta/{id}", PeerProtocol.Json);
 
+    /// <summary>Projects that live on that machine (capability "projects";
+    /// older peers 404, which callers treat as none).</summary>
+    public async Task<List<ProjectDto>> ProjectsAsync()
+        => await _http.GetFromJsonAsync<List<ProjectDto>>("projects", PeerProtocol.Json) ?? [];
+
     public Task<byte[]> ThumbAsync(long id)
         => _http.GetByteArrayAsync($"thumb/{id}");
 

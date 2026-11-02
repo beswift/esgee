@@ -9,7 +9,7 @@ namespace Esgee.Store;
 /// Everything durable: the PNG on disk plus a searchable index beside it.
 /// One folder holds both so the whole archive is portable/syncable as a unit.
 /// </summary>
-public sealed class ShotStore : IDisposable
+public sealed partial class ShotStore : IDisposable
 {
     private readonly SqliteConnection _db;
 
@@ -78,6 +78,7 @@ public sealed class ShotStore : IDisposable
                 PRIMARY KEY (shot_id, target)
             )
             """);
+        MigrateProjects();
     }
 
     /// <summary>Quotes each term so user text can't hit FTS5 operator syntax

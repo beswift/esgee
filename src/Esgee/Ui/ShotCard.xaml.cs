@@ -390,8 +390,65 @@ public partial class ShotCard : UserControl
 
     private void ResumeCountdownIfEligible()
     {
-        if (!_pinned && !_leaving && !_dragPreparingOrActive && !IsMouseOver)
+        if (!_pinned && !_editingNote && !_leaving && !_dragPreparingOrActive && !IsMouseOver)
             _countdown?.Resume(this);
+    }
+
+    // ---- project badge + note -------------------------------------------------
+
+    private bool _editingNote;
+    private Action<string?>? _onNote;
+
+    /// <summary>Marks the card as filed into a project and offers the ✎ note.
+    /// <paramref name="onNote"/> receives the saved text (off the UI thread is
+    /// the caller's business).</summary>
+    public void ShowProject(string label, Action<string?> onNote)
+    {
+        ProjectBadgeText.Text = $"→ {label}";
+        ProjectBadge.ToolTip = $"Filed into project {label}";
+        ProjectBadge.Visibility = Visibility.Visible;
+        _onNote = onNote;
+        NoteBtn.Visibility = Visibility.Visible;
+        NoteBtn.Click -= OnNoteClick;
+        NoteBtn.Click += OnNoteClick;
+        NoteBox.KeyDown -= OnNoteKey;
+        NoteBox.KeyDown += OnNoteKey;
+    }
+
+    /// <summary>Raised when the note editor opens/closes, so the shelf can let
+    /// itself take keyboard focus only for exactly that long.</summary>
+    public event Action<ShotCard, bool>? NoteEditing;
+
+    private void OnNoteClick(object sender, RoutedEventArgs e)
+    {
+        _editingNote = true;
+        _countdown?.Pause(this);
+        NoteEditor.Visibility = Visibility.Visible;
+        NoteEditing?.Invoke(this, true);
+        NoteBox.Focus();
+        Keyboard.Focus(NoteBox);
+        NoteBox.SelectAll();
+    }
+
+    private void OnNoteKey(object sender, KeyEventArgs e)
+    {
+        if (e.Key is not (Key.Enter or Key.Escape)) return;
+        e.Handled = true;
+        var save = e.Key == Key.Enter;
+        var text = NoteBox.Text.Trim();
+
+        NoteEditor.Visibility = Visibility.Collapsed;
+        _editingNote = false;
+        NoteEditing?.Invoke(this, false);
+
+        if (save)
+        {
+            _onNote?.Invoke(text.Length == 0 ? null : text);
+            NoteBtn.ToolTip = text.Length == 0 ? "Add a note for the project" : $"Note: {text}";
+            ProjectBadge.ToolTip = text.Length == 0 ? ProjectBadge.ToolTip : $"Note: {text}";
+            Log.Info($"card: note {(text.Length == 0 ? "cleared" : "saved")} for shot {_shot.Id}");
+        }
+        ResumeCountdownIfEligible();
     }
 
     private static void Fade(UIElement el, double to, int ms)
