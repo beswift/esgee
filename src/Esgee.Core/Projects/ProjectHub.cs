@@ -39,7 +39,8 @@ public static partial class ProjectHub
     /// Files <paramref name="shot"/> into <paramref name="project"/>: links the
     /// file(s) under .esgee/captures, writes the sidecar, appends to inbox.jsonl.
     /// <paramref name="machine"/> names where it was captured (the origin for a
-    /// capture pushed from another machine).
+    /// capture pushed from another machine). Idempotent: re-filing (a dedupe, a
+    /// re-push carrying a note) reuses the link and only rewrites the sidecar.
     /// </summary>
     public static async Task<long> FileAsync(ShotStore store, Project project, Shot shot, string? note, string machine)
     {
@@ -51,11 +52,12 @@ public static partial class ProjectHub
         }
 
         Directory.CreateDirectory(project.CapturesDir);
-        EnsureLocalIgnore(project.Folder, ".esgee/");
+        KeepOutOfGit(project);
 
-        var target = Path.Combine(project.CapturesDir, shot.FileName);
-        if (File.Exists(target) && new FileInfo(target).Length != new FileInfo(shot.Path).Length)
-            target = Path.Combine(project.CapturesDir, $"{shot.Id}_{shot.FileName}");
+        // Reuse the link a previous filing made; otherwise pick a free name.
+        var target = store.GetFiled(project.Id, shot.Id)?.File is { } known && File.Exists(known)
+            ? known
+            : FreeTarget(project, shot);
         LinkOrCopy(shot.Path, target);
         if (shot.IsVideo)
         {
@@ -63,39 +65,56 @@ public static partial class ProjectHub
             if (File.Exists(shot.ThumbPath)) LinkOrCopy(shot.ThumbPath, target + ".png");
         }
 
-        var seq = store.FileShot(project.Id, shot.Id, note);
-        var sidecar = WriteSidecar(store, project, shot, target, seq, note, machine);
+        var (seq, existed) = store.FileShot(project.Id, shot.Id, note, target);
 
-        var (window, app) = store.GetContext(shot.Id);
-        var line = new JsonObject
+        // The note comes from the index, not the parameter: a ✎ note saved while
+        // filing waited on OCR is already there. Re-checked after writing, in
+        // case one lands in between.
+        var filedNote = store.GetFiled(project.Id, shot.Id)?.Note;
+        var sidecar = WriteSidecar(store, project, shot, target, seq, filedNote, machine);
+        var latest = store.GetFiled(project.Id, shot.Id)?.Note;
+        if (latest != filedNote) WriteSidecar(store, project, shot, target, seq, latest, machine);
+
+        if (!existed || note is not null)
         {
-            ["seq"] = seq,
-            ["ref"] = $"{AppIdentity.Machine}:{shot.Id}",
-            ["machine"] = machine,
-            ["file"] = Rel(project, target),
-            ["sidecar"] = Rel(project, sidecar),
-            ["taken_at"] = shot.TakenAt.ToString("O"),
-            ["kind"] = shot.Kind,
-            ["note"] = note,
-            ["window"] = window,
-            ["app"] = app,
-        };
-        // Burst captures file concurrently; appends to one inbox must not collide.
-        await InboxGate.WaitAsync();
-        try { await File.AppendAllTextAsync(project.InboxPath, line.ToJsonString() + "\n"); }
-        finally { InboxGate.Release(); }
-        Log.Info($"project {project.Name}: filed shot {shot.Id} as #{seq} -> {target}");
+            var (window, app) = store.GetContext(shot.Id);
+            var line = new JsonObject
+            {
+                ["seq"] = seq,
+                ["ref"] = $"{AppIdentity.Machine}:{shot.Id}",
+                ["machine"] = machine,
+                ["file"] = Rel(project, target),
+                ["sidecar"] = Rel(project, sidecar),
+                ["taken_at"] = shot.TakenAt.ToString("O"),
+                ["kind"] = shot.Kind,
+                ["note"] = latest,
+                ["window"] = window,
+                ["app"] = app,
+                ["update"] = existed ? true : null,
+            };
+            // Burst captures file concurrently; appends to one inbox must not collide.
+            await InboxGate.WaitAsync();
+            try { await File.AppendAllTextAsync(project.InboxPath, line.ToJsonString() + "\n"); }
+            finally { InboxGate.Release(); }
+        }
+        Log.Info($"project {project.Name}: {(existed ? "re-filed" : "filed")} shot {shot.Id} as #{seq} -> {target}");
         return seq;
     }
 
-    /// <summary>Updates a filed capture's note (card ✎) and rewrites its sidecar.</summary>
+    /// <summary>Sets (or clears) a capture's note from the card's ✎. Works even
+    /// before filing finished: the note goes into the index first, and filing
+    /// writes the sidecar from there.</summary>
     public static void SetNote(ShotStore store, Project project, Shot shot, string? note, string machine)
     {
         store.SetNote(project.Id, shot.Id, note);
+        if (store.GetFiled(project.Id, shot.Id) is { File: { } file } filed && File.Exists(file))
+            WriteSidecar(store, project, shot, file, filed.Seq, filed.Note, machine);
+    }
+
+    private static string FreeTarget(Project project, Shot shot)
+    {
         var target = Path.Combine(project.CapturesDir, shot.FileName);
-        if (!File.Exists(target)) target = Path.Combine(project.CapturesDir, $"{shot.Id}_{shot.FileName}");
-        var seq = store.FileShot(project.Id, shot.Id, null);
-        WriteSidecar(store, project, shot, target, seq, string.IsNullOrWhiteSpace(note) ? null : note.Trim(), machine);
+        return File.Exists(target) ? Path.Combine(project.CapturesDir, $"{shot.Id}_{shot.FileName}") : target;
     }
 
     private static string WriteSidecar(ShotStore store, Project project, Shot shot, string target, long seq,
@@ -107,19 +126,23 @@ public static partial class ProjectHub
             ? first
             : $"{(shot.IsVideo ? "Recording" : "Capture")} {shot.TakenAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}";
 
+        // Every free-text value is JSON-quoted: machine/app/window can arrive from
+        // another machine, and a stray newline must not forge front-matter keys.
+        static string Q(string s) => JsonSerializer.Serialize(s);
         var sb = new StringBuilder();
         sb.Append("---\n");
         sb.Append($"captured: {shot.TakenAt:O}\n");
-        sb.Append($"machine: {machine}\n");
-        if (window is not null) sb.Append($"window: {JsonSerializer.Serialize(window)}\n");
-        if (app is not null) sb.Append($"app: {app}\n");
-        sb.Append($"shot: {AppIdentity.Machine}:{shot.Id}\n");
-        sb.Append($"project: {project.Name} #{seq}\n");
+        sb.Append($"machine: {Q(machine)}\n");
+        if (window is not null) sb.Append($"window: {Q(window)}\n");
+        if (app is not null) sb.Append($"app: {Q(app)}\n");
+        sb.Append($"shot: {Q($"{AppIdentity.Machine}:{shot.Id}")}\n");
+        sb.Append($"project: {Q(project.Name)}\n");
+        sb.Append($"seq: {seq}\n");
         sb.Append($"size: {shot.Width}x{shot.Height}\n");
-        if (shot.IsVideo) sb.Append($"duration: {shot.DurationText}\n");
-        sb.Append($"file: {Path.GetFileName(target)}\n");
+        if (shot.IsVideo) sb.Append($"duration: {Q(shot.DurationText)}\n");
+        sb.Append($"file: {Q(Path.GetFileName(target))}\n");
         sb.Append("---\n\n");
-        sb.Append($"# {title}\n\n");
+        sb.Append($"# {Flat(title)}\n\n");
         var body = note?.Split('\n', 2) is [_, var rest] ? rest.Trim() : null;
         if (!string.IsNullOrEmpty(body)) sb.Append(body).Append("\n\n");
         if (!string.IsNullOrWhiteSpace(ocr))
@@ -137,24 +160,71 @@ public static partial class ProjectHub
         File.Copy(source, target); // different volume, or not NTFS
     }
 
-    /// <summary>Adds a line to .git/info/exclude — a local-only ignore that
-    /// never touches the repo's .gitignore or shows up in a commit.</summary>
-    public static void EnsureLocalIgnore(string folder, string pattern)
+    /// <summary>
+    /// Captures must never ride into a commit. `.esgee/.gitignore` containing
+    /// "*" covers every layout (repo root, subfolder, worktree, submodule);
+    /// the info/exclude line is belt and braces for tools that skip nested
+    /// ignores.
+    /// </summary>
+    private static void KeepOutOfGit(Project project)
     {
         try
         {
-            var gitDir = Path.Combine(folder, ".git");
-            if (!Directory.Exists(gitDir)) return; // worktrees/submodules use a .git file; skip them
+            var ignore = Path.Combine(project.EsgeeDir, ".gitignore");
+            if (!File.Exists(ignore))
+                File.WriteAllText(ignore, "# esgee project captures: local only, never committed\n*\n");
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"project {project.Name}: couldn't write .esgee/.gitignore: {ex.Message}");
+        }
+        ExcludeFromGit(project.Folder, ".esgee/");
+    }
+
+    /// <summary>
+    /// Adds a path under <paramref name="folder"/> to the repo's local exclude
+    /// file (never committed). Finds the repo by walking up, so a project that
+    /// is a subfolder of a repo works; a worktree's ".git" file is followed to
+    /// its common git dir.
+    /// </summary>
+    public static void ExcludeFromGit(string folder, string relativePath)
+    {
+        try
+        {
+            string? root = null, gitDir = null;
+            for (var dir = new DirectoryInfo(Path.GetFullPath(folder)); dir is not null; dir = dir.Parent)
+            {
+                var dotGit = Path.Combine(dir.FullName, ".git");
+                if (Directory.Exists(dotGit)) { root = dir.FullName; gitDir = dotGit; break; }
+                if (File.Exists(dotGit))
+                {
+                    var line = File.ReadLines(dotGit).FirstOrDefault(l => l.StartsWith("gitdir:", StringComparison.Ordinal));
+                    if (line is null) return;
+                    var path = line["gitdir:".Length..].Trim();
+                    var worktreeGit = Path.GetFullPath(Path.IsPathRooted(path) ? path : Path.Combine(dir.FullName, path));
+                    var common = Path.Combine(worktreeGit, "commondir");
+                    gitDir = File.Exists(common)
+                        ? Path.GetFullPath(Path.Combine(worktreeGit, File.ReadAllText(common).Trim()))
+                        : worktreeGit;
+                    root = dir.FullName;
+                    break;
+                }
+            }
+            if (root is null || gitDir is null) return; // not in a repo: nothing to protect
+
+            var full = Path.Combine(folder, relativePath.TrimEnd('/', '\\'));
+            var pattern = "/" + Path.GetRelativePath(root, full).Replace('\\', '/') +
+                          (relativePath.EndsWith('/') ? "/" : "");
             var exclude = Path.Combine(gitDir, "info", "exclude");
             Directory.CreateDirectory(Path.GetDirectoryName(exclude)!);
             var existing = File.Exists(exclude) ? File.ReadAllLines(exclude) : [];
             if (existing.Any(l => l.Trim() == pattern)) return;
             File.AppendAllText(exclude, (existing.Length > 0 && existing[^1].Length > 0 ? "\n" : "") +
-                                        $"# esgee project captures (local only)\n{pattern}\n");
+                                        $"# esgee (local only)\n{pattern}\n");
         }
         catch (Exception ex)
         {
-            Log.Warn($"project: couldn't update .git/info/exclude in {folder}: {ex.Message}");
+            Log.Warn($"project: couldn't update the git exclude for {folder}: {ex.Message}");
         }
     }
 
@@ -175,8 +245,8 @@ public static partial class ProjectHub
         try
         {
             var input = JsonNode.Parse(hookJson);
-            cwd = input?["cwd"]?.GetValue<string>();
-            session = input?["session_id"]?.GetValue<string>();
+            cwd = input?["cwd"] is JsonValue c && c.TryGetValue<string>(out var cs) ? cs : null;
+            session = input?["session_id"] is JsonValue s && s.TryGetValue<string>(out var ss) ? ss : null;
         }
         catch (JsonException) { }
         cwd ??= Environment.CurrentDirectory;
@@ -185,26 +255,24 @@ public static partial class ProjectHub
         if (project is null) return null;
 
         var consumer = "claude:" + (session ?? "default");
-        var unread = Unread(store, project, consumer, HookMaxItems * 5);
-        if (unread.Count == 0) return null;
-
-        store.MarkRead(project.Id, consumer, unread[^1].Seq);
-        var shown = unread.TakeLast(HookMaxItems).ToList();
+        var (shown, total, maxSeq) = Unread(store, project, consumer, HookMaxItems);
+        store.MarkRead(project.Id, consumer, maxSeq); // also starts a fresh session's cursor
+        if (shown.Count == 0) return null;
 
         var sb = new StringBuilder();
-        sb.Append($"esgee: {unread.Count} new capture{(unread.Count == 1 ? "" : "s")} in project \"{project.Name}\" ")
+        sb.Append($"esgee: {total} new capture{(total == 1 ? "" : "s")} in project \"{Flat(project.Name)}\" ")
           .Append("since your last message (oldest first). The user took these to show you; view them with the Read tool.\n");
-        if (unread.Count > shown.Count)
-            sb.Append($"({unread.Count - shown.Count} older ones omitted — see {project.InboxPath})\n");
+        if (total > shown.Count)
+            sb.Append($"({total - shown.Count} older ones omitted — see {project.InboxPath})\n");
         foreach (var f in shown)
         {
             var (window, app) = store.GetContext(f.Shot.Id);
-            var file = Path.Combine(project.CapturesDir, f.Shot.FileName);
-            if (!File.Exists(file)) file = f.Shot.Path;
+            var file = f.File is { } linked && File.Exists(linked) ? linked : f.Shot.Path;
             sb.Append($"- #{f.Seq} {f.Shot.TakenAt.ToLocalTime():HH:mm:ss}");
-            if (f.Shot.Origin.Length > 0) sb.Append($" from {f.Shot.Origin}");
+            if (f.Shot.Origin.Length > 0) sb.Append($" from {Clip(f.Shot.Origin, 40)}");
             if (f.Shot.IsVideo) sb.Append($" · recording {f.Shot.DurationText}");
-            if (app is not null || window is not null) sb.Append($" · {app}{(window is not null ? $" \"{Clip(window, 80)}\"" : "")}");
+            if (app is not null || window is not null)
+                sb.Append($" · {Clip(app ?? "", 40)}{(window is not null ? $" \"{Clip(window, 80)}\"" : "")}");
             if (!string.IsNullOrWhiteSpace(f.Note)) sb.Append($" — note: {Clip(f.Note, 300)}");
             sb.Append($"\n  {file}\n");
             if (sb.Length > HookMaxChars) break;
@@ -212,23 +280,35 @@ public static partial class ProjectHub
         return sb.Length > HookMaxChars ? sb.ToString()[..HookMaxChars] : sb.ToString();
     }
 
-    /// <summary>Unread filed captures for a consumer, oldest first. A consumer
-    /// that has never read gets only the recent window, not the backlog.</summary>
-    public static List<FiledShot> Unread(ShotStore store, Project project, string consumer, int limit)
+    /// <summary>
+    /// What a consumer hasn't seen: the newest <paramref name="limit"/> unread
+    /// captures (oldest first), how many are unread in total, and the cursor to
+    /// mark read. A consumer that has never read sees only what was filed in
+    /// the last couple of hours — never the project's whole history — and a
+    /// consumer far behind sees the latest, with the rest summarized.
+    /// </summary>
+    public static (List<FiledShot> Items, long Total, long MaxSeq) Unread(
+        ShotStore store, Project project, string consumer, int limit)
     {
         var last = store.LastRead(project.Id, consumer);
-        var items = store.ProjectShots(project.Id, Math.Max(0, last), limit: 500);
+        var max = store.MaxSeq(project.Id);
         if (last < 0)
         {
             var cutoff = DateTimeOffset.Now - FirstReadWindow;
-            items = items.Where(f => f.FiledAt >= cutoff).ToList();
+            var recent = store.ProjectShotsNewest(project.Id, 0, limit).Where(f => f.FiledAt >= cutoff).ToList();
+            return (recent, recent.Count, max);
         }
-        return items.TakeLast(limit).ToList();
+        var items = store.ProjectShotsNewest(project.Id, last, limit);
+        return (items, Math.Max(items.Count, max - last), max);
     }
+
+    /// <summary>One line, no control characters (text may come from another machine).</summary>
+    private static string Flat(string s) =>
+        new(s.ReplaceLineEndings(" ").Where(c => !char.IsControl(c)).ToArray());
 
     private static string Clip(string s, int max)
     {
-        var flat = s.ReplaceLineEndings(" ").Trim();
+        var flat = Flat(s).Trim();
         return flat.Length <= max ? flat : flat[..max] + "…";
     }
 
@@ -279,7 +359,7 @@ public static partial class ProjectHub
         if (!replaced) submit.Add(new JsonObject { ["hooks"] = new JsonArray(ours) });
 
         File.WriteAllText(file, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n");
-        EnsureLocalIgnore(project.Folder, ".claude/settings.local.json");
+        ExcludeFromGit(project.Folder, ".claude/settings.local.json");
         Log.Info($"project {project.Name}: Claude Code hook written to {file}");
         return file;
     }
@@ -295,7 +375,10 @@ public static partial class ProjectHub
 
     // ---- agent side: MCP tools ------------------------------------------------------
 
-    public static IEnumerable<McpTool> McpTools(ShotStore store)
+    /// <param name="consumer">Read-cursor identity for "only new" — one per MCP
+    /// server process, i.e. per agent session, so two agents never consume
+    /// each other's captures.</param>
+    public static IEnumerable<McpTool> McpTools(ShotStore store, string consumer)
     {
         yield return new McpTool("list_projects",
             "The user's esgee projects: each is a folder (often a repo) that captures are filed into, " +
@@ -333,24 +416,30 @@ public static partial class ProjectHub
 
                 var count = Math.Clamp(McpServer.Int(a, "count") ?? 10, 1, 50);
                 List<FiledShot> items;
+                long total;
                 if (McpServer.Bool(a, "only_new") ?? true)
                 {
-                    items = Unread(store, project, "mcp", count);
-                    if (items.Count > 0) store.MarkRead(project.Id, "mcp", items[^1].Seq);
+                    (items, total, var maxSeq) = Unread(store, project, consumer, count);
+                    store.MarkRead(project.Id, consumer, maxSeq);
                 }
-                else items = store.RecentProjectShots(project.Id, count);
+                else
+                {
+                    items = store.RecentProjectShots(project.Id, count);
+                    items.Reverse(); // oldest first, like the unread listing
+                    total = items.Count;
+                }
 
                 if (items.Count == 0)
                     return Task.FromResult(new JsonArray(McpServer.Text($"No new captures in project \"{project.Name}\".")));
 
                 var sb = new StringBuilder($"Project \"{project.Name}\" ({project.Folder}):\n");
+                if (total > items.Count) sb.Append($"({total - items.Count} older ones omitted — see {project.InboxPath})\n");
                 foreach (var f in items)
                 {
-                    var file = Path.Combine(project.CapturesDir, f.Shot.FileName);
-                    if (!File.Exists(file)) file = f.Shot.Path;
+                    var file = f.File is { } linked && File.Exists(linked) ? linked : f.Shot.Path;
                     sb.Append($"#{f.Seq} [{AppIdentity.Machine}:{f.Shot.Id}] {f.Shot.TakenAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}");
-                    if (f.Shot.Origin.Length > 0) sb.Append($" from {f.Shot.Origin}");
-                    if (!string.IsNullOrWhiteSpace(f.Note)) sb.Append($" — {f.Note}");
+                    if (f.Shot.Origin.Length > 0) sb.Append($" from {Clip(f.Shot.Origin, 40)}");
+                    if (!string.IsNullOrWhiteSpace(f.Note)) sb.Append($" — {Clip(f.Note, 300)}");
                     sb.Append($"\n  {file}\n");
                 }
                 sb.Append("Use get_capture with a ref to see one, or read the files directly.");

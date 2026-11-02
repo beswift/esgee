@@ -367,6 +367,7 @@ public partial class ShotCard : UserControl
     public void Leave()
     {
         if (_leaving) return;
+        if (_editingNote) EndNote(save: false); // never leave the shelf focus-capable behind us
         _leaving = true;
         _pressed = false;
         _dragPreparingOrActive = false;
@@ -413,6 +414,15 @@ public partial class ShotCard : UserControl
         NoteBtn.Click += OnNoteClick;
         NoteBox.KeyDown -= OnNoteKey;
         NoteBox.KeyDown += OnNoteKey;
+        // Clicking away commits, like any inline editor — and, crucially, hands
+        // the shelf back to never-activate even if Enter/Esc never come.
+        NoteBox.LostKeyboardFocus -= OnNoteLostFocus;
+        NoteBox.LostKeyboardFocus += OnNoteLostFocus;
+    }
+
+    private void OnNoteLostFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (_editingNote) EndNote(save: true);
     }
 
     /// <summary>Raised when the note editor opens/closes, so the shelf can let
@@ -434,11 +444,17 @@ public partial class ShotCard : UserControl
     {
         if (e.Key is not (Key.Enter or Key.Escape)) return;
         e.Handled = true;
-        var save = e.Key == Key.Enter;
-        var text = NoteBox.Text.Trim();
+        EndNote(save: e.Key == Key.Enter);
+    }
 
+    /// <summary>The one exit from note editing (Enter, Esc, click-away, card
+    /// leaving): always restores the shelf's no-activate state.</summary>
+    private void EndNote(bool save)
+    {
+        if (!_editingNote) return;
+        _editingNote = false; // first: the focus change below re-enters via LostKeyboardFocus
+        var text = NoteBox.Text.Trim();
         NoteEditor.Visibility = Visibility.Collapsed;
-        _editingNote = false;
         NoteEditing?.Invoke(this, false);
 
         if (save)

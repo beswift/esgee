@@ -95,6 +95,43 @@ tagging was dropped).
 - Tray: Project submenu shows None/demo/unipy · RECVBOX and actions; toggles
   present. PASS (screenshots)
 
+## Independent review (subagent, read-only) and fixes
+Reviewed `1e2ab03..ff50f04`; 12 findings, all verified against the code and
+fixed in the follow-up commit:
+1. HIGH — hook / `project_captures` went permanently silent past 500 filed
+   captures (oldest-500 page filtered to the last 2 h). Now: newest-N unread,
+   total count, cursor marked to MaxSeq; MCP cursor per server process.
+2. HIGH here — auto-start made the resident a child of the caller (inherited
+   stdio pipes; inside the Claude MSIX container it would be containerized —
+   the 2026-08 trap). Now: MCP never auto-starts (clear error); CLI/shell
+   triggers start it via `explorer.exe "<exe>"`. **Verified**: an Explorer
+   launch from inside the container logged to the REAL esgee.log, nothing
+   in the shadow log.
+3. Remote pushes ran `tailscale status` on the UI thread → `Task.Run`.
+4. Captures could be committed from worktrees/subfolders → `.esgee/.gitignore`
+   (`*`) + exclude resolved by walking up / following a worktree's `.git`
+   file to the common dir. **Verified** on a real worktree: `git status` clean.
+5. Note saved before filing finished was lost; filed name re-derived →
+   `SetNote` upserts the row; `project_shots.file` stores the real link;
+   filing re-reads the note and re-writes if one lands mid-write.
+6. Pipeline: SetContext could abort shelving; filing ran before the clipboard
+   → context in try/catch, first-write-wins; filing strictly after clipboard,
+   off the UI thread; dedupe echoes neither re-context nor re-file.
+7. Note editor could leave the shelf focus-capable → closes on click-away
+   (saves) and when the card leaves. **Verified**: click-away saved, pushed,
+   far sidecar updated, `WS_EX_NOACTIVATE` back on.
+8. `SendAsync` threw on timeouts → returns "error …".
+9. Concurrent capture commands → synchronous in-flight flag.
+10. Peer text in sidecar front matter / hook → JSON-quoted, control chars stripped.
+11. Tray "New project from folder" re-pointed a same-named project → suffix.
+12. New CLI verbs ignored `--archive-root` → honored everywhere.
+Also: a non-string JSON-RPC `method` now gets an error reply.
+
+Self-found after review: hot corner idle cost was 94 ms CPU / 20 s
+(`Screen.PrimaryScreen` per tick at 12.5 Hz) → cached bounds + adaptive
+4/16 Hz poll; steady state measured 0 ms / 20 s (same as v0.3.4). Concurrent
+inbox appends serialized.
+
 ## Side effects on Ben's real install
 - Each test capture also went to the clipboard, so Ben's real resident
   archived ~8 test screenshots of the desktop (13:15–13:37) and showed them on

@@ -103,7 +103,8 @@ public sealed class McpServer
     private async Task<JsonObject?> HandleAsync(JsonObject msg)
     {
         var id = msg["id"]?.DeepClone();
-        var method = msg["method"]?.GetValue<string>() ?? "";
+        // A non-string method must still get an error reply, not throw out here.
+        var method = msg["method"] is JsonValue m && m.TryGetValue<string>(out var methodName) ? methodName : "";
         if (id is null) return null; // notification (notifications/initialized, cancelled…): no reply
 
         try
@@ -270,7 +271,7 @@ public sealed class McpServer
                 {
                     var mode = Str(a, "mode") ?? "screen";
                     if (mode is not ("screen" or "last" or "region")) throw new ArgumentException("mode must be screen, last, or region");
-                    var reply = await _capture(mode) ?? throw new InvalidOperationException("esgee isn't running on this machine");
+                    var reply = await _capture(mode) ?? throw new InvalidOperationException("esgee isn't running on this machine. Ask the user to start it (Start menu → esgee); agents don't start it themselves.");
                     if (reply == "cancelled") return new JsonArray(Text("The user cancelled the capture."));
                     if (reply == "busy") throw new InvalidOperationException("a capture is already in progress");
                     if (!reply.StartsWith("ok ")) throw new InvalidOperationException(reply);

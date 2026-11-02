@@ -15,7 +15,7 @@ public sealed record Project(long Id, string Name, string Folder)
 
 /// <summary>One capture as filed into a project: its per-project sequence
 /// number (what "new since last read" counts) and the optional note.</summary>
-public sealed record FiledShot(Shot Shot, long Seq, string? Note, DateTimeOffset FiledAt);
+public sealed record FiledShot(Shot Shot, long Seq, string? Note, DateTimeOffset FiledAt, string? File = null);
 
 public sealed partial class ShotStore
 {
@@ -37,10 +37,12 @@ public sealed partial class ShotStore
                 shot_id    INTEGER NOT NULL,
                 seq        INTEGER NOT NULL,
                 note       TEXT,
+                file       TEXT,
                 filed_at   TEXT NOT NULL,
                 PRIMARY KEY (project_id, shot_id)
             )
             """);
+        TryExec("ALTER TABLE project_shots ADD COLUMN file TEXT"); // pre-release dev databases
         TryExec("""
             CREATE TABLE IF NOT EXISTS project_reads (
                 project_id INTEGER NOT NULL,
@@ -130,62 +132,105 @@ public sealed partial class ShotStore
             .MaxBy(p => p.Folder.Length);
     }
 
-    /// <summary>Files a shot into a project. Idempotent: filing the same shot
-    /// twice returns the original sequence number (and updates a newer note).</summary>
-    public long FileShot(long projectId, long shotId, string? note)
+    /// <summary>
+    /// Files a shot into a project (or completes a row a note created first).
+    /// Idempotent: the sequence number is assigned once. <paramref name="note"/>
+    /// null keeps any existing note; <paramref name="file"/> records the link
+    /// actually written. Returns whether the shot was already filed.
+    /// </summary>
+    public (long Seq, bool Existed) FileShot(long projectId, long shotId, string? note, string? file = null)
     {
         lock (_gate)
         {
+            var existed = SeqOf(projectId, shotId) is not null;
             using (var insert = _db.CreateCommand())
             {
                 insert.CommandText = """
-                    INSERT INTO project_shots (project_id, shot_id, seq, note, filed_at)
-                    VALUES ($p, $s, (SELECT COALESCE(MAX(seq), 0) + 1 FROM project_shots WHERE project_id = $p), $note, $t)
-                    ON CONFLICT(project_id, shot_id) DO UPDATE SET note = COALESCE(excluded.note, note);
+                    INSERT INTO project_shots (project_id, shot_id, seq, note, file, filed_at)
+                    VALUES ($p, $s, (SELECT COALESCE(MAX(seq), 0) + 1 FROM project_shots WHERE project_id = $p), $note, $file, $t)
+                    ON CONFLICT(project_id, shot_id) DO UPDATE SET
+                        note = COALESCE(excluded.note, note),
+                        file = COALESCE(excluded.file, file);
                     """;
                 insert.Parameters.AddWithValue("$p", projectId);
                 insert.Parameters.AddWithValue("$s", shotId);
                 insert.Parameters.AddWithValue("$note", (object?)note ?? DBNull.Value);
+                insert.Parameters.AddWithValue("$file", (object?)file ?? DBNull.Value);
                 insert.Parameters.AddWithValue("$t", DateTimeOffset.Now.ToString("O", CultureInfo.InvariantCulture));
                 insert.ExecuteNonQuery();
             }
-
-            using var select = _db.CreateCommand();
-            select.CommandText = "SELECT seq FROM project_shots WHERE project_id = $p AND shot_id = $s";
-            select.Parameters.AddWithValue("$p", projectId);
-            select.Parameters.AddWithValue("$s", shotId);
-            return (long)select.ExecuteScalar()!;
+            return (SeqOf(projectId, shotId)!.Value, existed);
         }
     }
 
+    /// <summary>Sets (or clears, with null/blank) a capture's note — creating the
+    /// project row when the note arrives before filing has finished, so the
+    /// note is never lost to that race.</summary>
     public void SetNote(long projectId, long shotId, string? note)
     {
+        var value = string.IsNullOrWhiteSpace(note) ? null : note.Trim();
         lock (_gate)
         {
+            if (SeqOf(projectId, shotId) is null)
+            {
+                FileShot(projectId, shotId, value); // reentrant: Lock allows the same thread
+                return;
+            }
             using var cmd = _db.CreateCommand();
             cmd.CommandText = "UPDATE project_shots SET note = $note WHERE project_id = $p AND shot_id = $s";
             cmd.Parameters.AddWithValue("$p", projectId);
             cmd.Parameters.AddWithValue("$s", shotId);
-            cmd.Parameters.AddWithValue("$note", string.IsNullOrWhiteSpace(note) ? DBNull.Value : note.Trim());
+            cmd.Parameters.AddWithValue("$note", (object?)value ?? DBNull.Value);
             cmd.ExecuteNonQuery();
         }
     }
 
-    /// <summary>Captures filed after <paramref name="afterSeq"/>, oldest first.</summary>
-    public List<FiledShot> ProjectShots(long projectId, long afterSeq = 0, int limit = 50)
+    /// <summary>Caller holds the gate.</summary>
+    private long? SeqOf(long projectId, long shotId)
+    {
+        using var cmd = _db.CreateCommand();
+        cmd.CommandText = "SELECT seq FROM project_shots WHERE project_id = $p AND shot_id = $s";
+        cmd.Parameters.AddWithValue("$p", projectId);
+        cmd.Parameters.AddWithValue("$s", shotId);
+        return cmd.ExecuteScalar() is long seq ? seq : null;
+    }
+
+    public FiledShot? GetFiled(long projectId, long shotId) =>
+        QueryFiled("ps.project_id = $p AND ps.shot_id = $s", "ps.seq", 1,
+            ("$p", projectId), ("$s", shotId)).FirstOrDefault();
+
+    /// <summary>The newest <paramref name="limit"/> captures filed after
+    /// <paramref name="afterSeq"/>, returned oldest first — so a consumer far
+    /// behind sees the latest, not a stale backlog page.</summary>
+    public List<FiledShot> ProjectShotsNewest(long projectId, long afterSeq, int limit)
+    {
+        var list = QueryFiled("ps.project_id = $p AND ps.seq > $after", "ps.seq DESC", limit,
+            ("$p", projectId), ("$after", afterSeq));
+        list.Reverse();
+        return list;
+    }
+
+    /// <summary>Most recent filed captures (newest first) — for "what's in this project".</summary>
+    public List<FiledShot> RecentProjectShots(long projectId, int limit)
+    {
+        var list = ProjectShotsNewest(projectId, 0, limit);
+        list.Reverse();
+        return list;
+    }
+
+    private List<FiledShot> QueryFiled(string where, string orderBy, int limit, params (string Name, long Value)[] args)
     {
         lock (_gate)
         {
             using var cmd = _db.CreateCommand();
-            cmd.CommandText = """
+            cmd.CommandText = $"""
                 SELECT s.id, s.path, s.taken_at, s.width, s.height, s.sha256, s.kind, s.duration_ms, s.origin,
-                       ps.seq, ps.note, ps.filed_at
+                       ps.seq, ps.note, ps.filed_at, ps.file
                 FROM project_shots ps JOIN shots s ON s.id = ps.shot_id
-                WHERE ps.project_id = $p AND ps.seq > $after
-                ORDER BY ps.seq LIMIT $n;
+                WHERE {where}
+                ORDER BY {orderBy} LIMIT $n;
                 """;
-            cmd.Parameters.AddWithValue("$p", projectId);
-            cmd.Parameters.AddWithValue("$after", afterSeq);
+            foreach (var (name, value) in args) cmd.Parameters.AddWithValue(name, value);
             cmd.Parameters.AddWithValue("$n", limit);
             using var r = cmd.ExecuteReader();
             var list = new List<FiledShot>();
@@ -195,26 +240,11 @@ public sealed partial class ShotStore
                     DateTimeOffset.Parse(r.GetString(2), CultureInfo.InvariantCulture),
                     r.GetInt32(3), r.GetInt32(4), r.GetString(5), r.GetString(6), r.GetInt64(7), r.GetString(8));
                 list.Add(new FiledShot(shot, r.GetInt64(9), r.IsDBNull(10) ? null : r.GetString(10),
-                    DateTimeOffset.Parse(r.GetString(11), CultureInfo.InvariantCulture)));
+                    DateTimeOffset.Parse(r.GetString(11), CultureInfo.InvariantCulture),
+                    r.IsDBNull(12) ? null : r.GetString(12)));
             }
             return list;
         }
-    }
-
-    /// <summary>Most recent filed captures (newest first) — for "what's in this project".</summary>
-    public List<FiledShot> RecentProjectShots(long projectId, int limit)
-    {
-        long top;
-        lock (_gate)
-        {
-            using var cmd = _db.CreateCommand();
-            cmd.CommandText = "SELECT COALESCE(MAX(seq), 0) FROM project_shots WHERE project_id = $p";
-            cmd.Parameters.AddWithValue("$p", projectId);
-            top = (long)cmd.ExecuteScalar()!;
-        }
-        var list = ProjectShots(projectId, Math.Max(0, top - limit), limit);
-        list.Reverse();
-        return list;
     }
 
     public long LastRead(long projectId, string consumer)
@@ -264,7 +294,7 @@ public sealed partial class ShotStore
             using var cmd = _db.CreateCommand();
             cmd.CommandText = """
                 INSERT INTO shot_context (shot_id, window_title, process_name) VALUES ($s, $w, $p)
-                ON CONFLICT(shot_id) DO UPDATE SET window_title = excluded.window_title, process_name = excluded.process_name;
+                ON CONFLICT(shot_id) DO NOTHING;
                 """;
             cmd.Parameters.AddWithValue("$s", shotId);
             cmd.Parameters.AddWithValue("$w", (object?)windowTitle ?? DBNull.Value);

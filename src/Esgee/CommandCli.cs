@@ -24,6 +24,17 @@ internal static partial class CommandCli
     /// <summary>Exit code when a verb was handled; null to continue into WPF.</summary>
     public static int? TryRun(string[] args)
     {
+        // `--archive-root <path>` is valid on every verb (AGENTS.md); pull it out
+        // wherever it sits so the verb is the first remaining argument.
+        var list = args.ToList();
+        var at = list.FindIndex(a => a.TrimStart('-').Equals("archive-root", StringComparison.OrdinalIgnoreCase));
+        if (at >= 0 && at + 1 < list.Count)
+        {
+            _archiveRoot = list[at + 1];
+            list.RemoveRange(at, 2);
+        }
+        args = [.. list];
+
         if (args.Length == 0) return null;
         var verb = args[0].TrimStart('-').ToLowerInvariant();
 
@@ -59,20 +70,32 @@ internal static partial class CommandCli
         }
     }
 
+    private static string? _archiveRoot;
+
+    private static Settings LoadSettings()
+    {
+        var settings = Settings.Load();
+        if (_archiveRoot is not null) settings.ArchiveRoot = _archiveRoot;
+        return settings;
+    }
+
     /// <summary>`esgee --mcp`: the agent's process. stdin/stdout are the agent's
     /// pipes, so no console attach and nothing written to stdout but protocol.</summary>
     private static int RunMcp()
     {
         try
         {
-            var settings = Settings.Load();
+            var settings = LoadSettings();
             using var store = new ShotStore(settings.ArchiveRoot);
             var mesh = new Mesh(store, settings);
             var server = new McpServer(
                 mesh,
                 new WpfAgentImageEncoder(),
-                capture: mode => CommandChannel.SendEnsuringResidentAsync($"capture {mode} wait", TimeSpan.FromMinutes(4)),
-                extraTools: ProjectHub.McpTools(store));
+                // Never auto-start from an agent's process tree (see
+                // CommandChannel.StartResidentDetached); a clear error is better.
+                capture: mode => CommandChannel.SendAsync($"capture {mode} wait",
+                    TimeSpan.FromMilliseconds(800), TimeSpan.FromMinutes(4)),
+                extraTools: ProjectHub.McpTools(store, $"mcp:{Environment.ProcessId}"));
             Task.Run(() => server.RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput()))
                 .GetAwaiter().GetResult();
             return 0;
@@ -98,7 +121,7 @@ internal static partial class CommandCli
             // a redirected stdin (it reads empty), while the handle itself works.
             using var reader = new StreamReader(Console.OpenStandardInput(), new System.Text.UTF8Encoding(false));
             var input = reader.ReadToEnd();
-            var settings = Settings.Load();
+            var settings = LoadSettings();
             using var store = new ShotStore(settings.ArchiveRoot);
             if (ProjectHub.HookContext(store, input) is { } context)
             {
@@ -124,7 +147,7 @@ internal static partial class CommandCli
     private static int RunProject(string[] rest)
     {
         AttachConsole(AttachParentProcess);
-        var settings = Settings.Load();
+        var settings = LoadSettings();
         using var store = new ShotStore(settings.ArchiveRoot);
         var sub = rest.FirstOrDefault()?.ToLowerInvariant() ?? "list";
 

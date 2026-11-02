@@ -38,42 +38,53 @@ public static class CommandChannel
     }
 
     /// <summary>Sends one command. Null when no resident answered within
-    /// <paramref name="connectTimeout"/>.</summary>
+    /// <paramref name="connectTimeout"/>; "error …" (never an exception) when
+    /// the resident connected but the exchange failed or timed out.</summary>
     public static async Task<string?> SendAsync(string command, TimeSpan connectTimeout, TimeSpan replyTimeout)
     {
-        await using var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut,
-            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         try
         {
-            await pipe.ConnectAsync((int)connectTimeout.TotalMilliseconds);
-        }
-        catch (TimeoutException)
-        {
-            return null;
-        }
+            await using var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut,
+                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            try
+            {
+                await pipe.ConnectAsync((int)connectTimeout.TotalMilliseconds);
+            }
+            catch (TimeoutException)
+            {
+                return null;
+            }
 
-        using var cts = new CancellationTokenSource(replyTimeout);
-        var bytes = Encoding.UTF8.GetBytes(command.Trim() + "\n");
-        await pipe.WriteAsync(bytes, cts.Token);
-        await pipe.FlushAsync(cts.Token);
-        return await ReadLineAsync(pipe, cts.Token);
+            using var cts = new CancellationTokenSource(replyTimeout);
+            var bytes = Encoding.UTF8.GetBytes(command.Trim() + "\n");
+            await pipe.WriteAsync(bytes, cts.Token);
+            await pipe.FlushAsync(cts.Token);
+            return await ReadLineAsync(pipe, cts.Token) ?? "error no reply";
+        }
+        catch (OperationCanceledException)
+        {
+            return "error the resident didn't answer in time";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return $"error {ex.Message}";
+        }
     }
 
     /// <summary>
     /// <see cref="SendAsync"/>, starting the resident first when none is
     /// running — a right-click "Capture region" works even if esgee wasn't up.
     /// Startup can take several seconds on a loaded machine, hence the patient
-    /// reconnect loop.
+    /// reconnect loop. Agents (the MCP server) must NOT use this: see
+    /// <see cref="StartResidentDetached"/> for why the resident is never a
+    /// child of the caller.
     /// </summary>
     public static async Task<string?> SendEnsuringResidentAsync(string command, TimeSpan replyTimeout)
     {
         var reply = await SendAsync(command, TimeSpan.FromMilliseconds(400), replyTimeout);
         if (reply is not null) return reply;
 
-        var exe = Environment.ProcessPath;
-        if (exe is null) return null;
-        Log.Info($"command channel: no resident answered; starting {exe}");
-        Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false });
+        if (!StartResidentDetached()) return null;
 
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(20);
         while (DateTime.UtcNow < deadline)
@@ -82,6 +93,37 @@ public static class CommandChannel
             if (reply is not null) return reply;
         }
         return null;
+    }
+
+    /// <summary>
+    /// Starts the resident through the desktop shell, never as our child. A
+    /// child would inherit our stdio pipes (a `$(esgee --capture …)` caller
+    /// would hang until the resident exits) and our working directory — and if
+    /// we were launched inside an app container (the Claude desktop app's MSIX
+    /// container, docs/NOTES.md), so would it: shadowed settings, log, registry,
+    /// and a singleton that locks out the real launch. explorer.exe hands the
+    /// request to the running shell, which starts esgee outside all of that.
+    /// </summary>
+    public static bool StartResidentDetached()
+    {
+        var exe = Environment.ProcessPath;
+        if (exe is null) return false;
+        try
+        {
+            Log.Info($"command channel: no resident answered; starting {exe} via the shell");
+            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{exe}\"")
+            {
+                UseShellExecute = false,
+                WorkingDirectory = Path.GetDirectoryName(exe)!,
+                RedirectStandardInput = false,
+            });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"command channel: couldn't start the resident: {ex.Message}");
+            return false;
+        }
     }
 
     private static async Task<string?> ReadLineAsync(Stream stream, CancellationToken ct)

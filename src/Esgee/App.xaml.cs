@@ -347,19 +347,25 @@ public partial class App : Application
         {
             // Encoding and hashing an ultrawide grab is tens of milliseconds;
             // off the UI thread so the shelf animation never stutters.
-            var shot = await Task.Run(() =>
+            var (shot, isNew) = await Task.Run(() =>
             {
                 var png = capture.ToPng();
                 var saved = _store.Add(png, capture.Width, capture.Height, capture.TakenAt);
-                _store.SetContext(saved.Id, context.Title, context.Process);
-                return saved;
+                // A dedupe returns the earlier shot (its own timestamp): no
+                // context overwrite, no second filing.
+                var fresh = saved.TakenAt == capture.TakenAt;
+                if (fresh)
+                {
+                    try { _store.SetContext(saved.Id, context.Title, context.Process); }
+                    catch (Exception ex) { Log.Warn($"capture context not stored: {ex.Message}"); }
+                }
+                return (saved, fresh);
             });
 
             _shelf.Push(shot);
             if (toClipboard) ShotSaved?.Invoke(shot); // our own capture paths only, not the watcher
             _ocr?.Enqueue(shot);
             _sync?.Enqueue(shot.Id); // non-blocking channel write — never delays capture
-            FileIntoActiveProject(shot);
 
             if (toClipboard)
             {
@@ -369,6 +375,10 @@ public partial class App : Application
             }
 
             Log.Info($"captured {shot.Width}x{shot.Height} -> {shot.Path}");
+
+            // Strictly after save → shelf → clipboard: projects never delay or
+            // break the capture itself.
+            if (isNew) FileIntoActiveProject(shot);
         }
         catch (Exception ex)
         {
@@ -393,13 +403,13 @@ public partial class App : Application
 
             _shelf.Push(shot);
             _sync?.Enqueue(shot.Id);
-            FileIntoActiveProject(shot);
 
             // CF_HDROP with the GIF when there is one (the paste-anywhere pick),
             // else the MP4 — same choice DragSource makes for drag-out.
             await _clipboard.CopyShotAsync(shot, "recording", clipboardIntent);
 
             Log.Info($"recorded {shot.Width}x{shot.Height} {shot.DurationText} -> {shot.Path} (id {shot.Id})");
+            FileIntoActiveProject(shot);
         }
         catch (Exception ex)
         {
@@ -432,31 +442,47 @@ public partial class App : Application
         var active = _settings.ActiveProject;
         if (string.IsNullOrWhiteSpace(active)) return;
 
-        var at = active.LastIndexOf('@');
-        if (at > 0)
+        try
         {
-            var (name, machine) = (active[..at], active[(at + 1)..]);
-            _shelf.MarkFiled(shot.Id, $"{name} · {machine}", note => _ = PushToRemoteProjectAsync(shot, name, machine, note));
-            _ = PushToRemoteProjectAsync(shot, name, machine, null);
-            return;
-        }
+            var at = active.LastIndexOf('@');
+            if (at > 0)
+            {
+                // Remote: everything (OCR wait, discovery — which shells out to
+                // tailscale — and the upload) runs on the pool, never the UI thread.
+                var (name, machine) = (active[..at], active[(at + 1)..]);
+                _shelf.MarkFiled(shot.Id, $"{name} · {machine}",
+                    note => _ = Task.Run(() => PushToRemoteProjectAsync(shot, name, machine, note)));
+                _ = Task.Run(() => PushToRemoteProjectAsync(shot, name, machine, null));
+                return;
+            }
 
-        if (_store.ProjectByName(active) is not { } project)
-        {
-            Log.Warn($"project: active project '{active}' no longer exists; not filing shot {shot.Id}");
-            return;
+            // Local: label the card now (no I/O), look the project up and file off-thread.
+            _shelf.MarkFiled(shot.Id, active, note => Task.Run(() =>
+            {
+                try
+                {
+                    if (_store.ProjectByName(active) is { } p) ProjectHub.SetNote(_store, p, shot, note, AppIdentity.Machine);
+                }
+                catch (Exception ex) { Log.Error($"project {active}: note failed: {ex.Message}"); }
+            }));
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    if (_store.ProjectByName(active) is not { } project)
+                    {
+                        Log.Warn($"project: active project '{active}' no longer exists; not filing shot {shot.Id}");
+                        return;
+                    }
+                    await ProjectHub.FileAsync(_store, project, shot, null, AppIdentity.Machine);
+                }
+                catch (Exception ex) { Log.Error($"project {active}: filing shot {shot.Id} failed: {ex.Message}"); }
+            });
         }
-
-        _shelf.MarkFiled(shot.Id, project.Name, note => Task.Run(() =>
+        catch (Exception ex)
         {
-            try { ProjectHub.SetNote(_store, project, shot, note, AppIdentity.Machine); }
-            catch (Exception ex) { Log.Error($"project {project.Name}: note failed: {ex.Message}"); }
-        }));
-        _ = Task.Run(async () =>
-        {
-            try { await ProjectHub.FileAsync(_store, project, shot, null, AppIdentity.Machine); }
-            catch (Exception ex) { Log.Error($"project {project.Name}: filing shot {shot.Id} failed: {ex.Message}"); }
-        });
+            Log.Error($"project: couldn't file shot {shot.Id}: {ex.Message}");
+        }
     }
 
     /// <summary>Push to a project that lives on another machine: wait briefly
@@ -629,8 +655,17 @@ public partial class App : Application
         };
         if (dialog.ShowDialog() != Forms.DialogResult.OK) return;
 
-        var folder = dialog.SelectedPath;
-        var project = _store.SaveProject(Path.GetFileName(folder.TrimEnd('\\')), folder);
+        var folder = Path.GetFullPath(dialog.SelectedPath);
+        // Name after the folder — but never silently re-point a different project
+        // that happens to share it (a worktree named like its main repo, say).
+        var baseName = Path.GetFileName(folder.TrimEnd('\\'));
+        var name = baseName;
+        for (var n = 2;
+             _store.ProjectByName(name) is { } clash &&
+             !string.Equals(clash.Folder.TrimEnd('\\'), folder.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+             n++)
+            name = $"{baseName} {n}";
+        var project = _store.SaveProject(name, folder);
         SetActiveProject(project.Name);
         _tray.ShowBalloonTip(6000, $"Project: {project.Name}",
             $"New captures are also filed into {project.CapturesDir}.", Forms.ToolTipIcon.Info);
@@ -724,12 +759,16 @@ public partial class App : Application
     private async Task<string> CaptureForCommandAsync(string mode, bool wait)
     {
         if (_capture is null) return "error capture unavailable";
-        if (_capture.Busy) return "busy";
+        // Busy only covers the overlay; instant modes never set it, and region
+        // sets it after the frame grab. The flag closes that gap for concurrent
+        // commands (two agent requests, a double-clicked menu entry).
+        if (_capture.Busy || _commandCaptureInFlight) return "busy";
+        _commandCaptureInFlight = true;
 
         _pendingContext = Interop.WindowContext.Foreground();
         var saved = new TaskCompletionSource<Shot>(TaskCreationOptions.RunContinuationsAsynchronously);
         void OnSaved(Shot shot) => saved.TrySetResult(shot);
-        if (wait) ShotSaved += OnSaved;
+        ShotSaved += OnSaved;
         try
         {
             switch (mode)
@@ -739,25 +778,45 @@ public partial class App : Application
                 case "last": _capture.BeginLastRegion(); break;
                 case "timer": _capture.BeginTimed(); break;
             }
-            if (!wait) return "ok";
-
-            var limit = DateTime.UtcNow + (mode is "region" or "timer" ? TimeSpan.FromMinutes(3) : TimeSpan.FromSeconds(20));
-            var idle = TimeSpan.Zero;
-            while (DateTime.UtcNow < limit)
-            {
-                if (await Task.WhenAny(saved.Task, Task.Delay(100)) == saved.Task) break;
-                idle = _capture.Busy ? TimeSpan.Zero : idle + TimeSpan.FromMilliseconds(100);
-                if (idle > TimeSpan.FromSeconds(4)) break;
-            }
-            return saved.Task.IsCompletedSuccessfully
-                ? $"ok {saved.Task.Result.Id} {saved.Task.Result.Path}"
-                : "cancelled";
         }
-        finally
+        catch
         {
-            if (wait) ShotSaved -= OnSaved;
+            ShotSaved -= OnSaved;
+            _commandCaptureInFlight = false;
+            throw;
         }
+
+        // Tracking always runs (it owns the in-flight flag); "wait" only
+        // decides whether the client hears the outcome or an immediate "ok".
+        async Task<string> Track()
+        {
+            try
+            {
+                var limit = DateTime.UtcNow + (mode is "region" or "timer" ? TimeSpan.FromMinutes(3) : TimeSpan.FromSeconds(20));
+                var idle = TimeSpan.Zero;
+                while (DateTime.UtcNow < limit)
+                {
+                    if (await Task.WhenAny(saved.Task, Task.Delay(100)) == saved.Task) break;
+                    idle = _capture.Busy ? TimeSpan.Zero : idle + TimeSpan.FromMilliseconds(100);
+                    if (idle > TimeSpan.FromSeconds(4)) break;
+                }
+                return saved.Task.IsCompletedSuccessfully
+                    ? $"ok {saved.Task.Result.Id} {saved.Task.Result.Path}"
+                    : "cancelled";
+            }
+            finally
+            {
+                ShotSaved -= OnSaved;
+                _commandCaptureInFlight = false;
+            }
+        }
+
+        if (wait) return await Track();
+        _ = Track();
+        return "ok";
     }
+
+    private bool _commandCaptureInFlight;
 
     private void OpenArchiveWindow()
     {
