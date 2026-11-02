@@ -26,6 +26,7 @@ public partial class App : Application
     private OcrIndexer? _ocr;
     private HotkeyManager? _hotkey;
     private CommandChannel.Server? _commands;
+    private HotCorner? _hotCorner;
     private Interop.WindowContext.Snapshot _pendingContext;
     private Mesh? _mesh;
     private CaptureController? _capture;
@@ -195,18 +196,14 @@ public partial class App : Application
             (_settings.TimerHotkey, "timer", false),
             (_settings.RecordHotkey, "record", false),
         ]);
-        _hotkey.Pressed += action =>
+        _hotkey.Pressed += RunAction;
+
+        // Same verbs, triggered by the mouse: works when Remote Desktop has the keyboard.
+        _hotCorner = new HotCorner(RunAction, a => _hotkey?.ChordFor(a))
         {
-            _pendingContext = Interop.WindowContext.Foreground(); // before the overlay takes focus
-            switch (action)
-            {
-                case "region": _capture.Begin(); break;
-                case "screen": _capture.BeginFullscreen(); break;
-                case "last": _capture.BeginLastRegion(); break;
-                case "timer": _capture.BeginTimed(); break;
-                case "record": _record?.Toggle(); break;
-            }
+            Dwell = TimeSpan.FromMilliseconds(Math.Clamp(_settings.HotCornerDwellMs, 100, 3000)),
         };
+        _hotCorner.Enabled = _settings.HotCornerEnabled;
 
         if (_settings.OcrEnabled)
         {
@@ -407,6 +404,20 @@ public partial class App : Application
         catch (Exception ex)
         {
             Log.Error($"recording pipeline failed: {ex}");
+        }
+    }
+
+    /// <summary>One dispatch for every trigger (hotkeys, hot corner) by action name.</summary>
+    private void RunAction(string action)
+    {
+        _pendingContext = Interop.WindowContext.Foreground(); // before the overlay takes focus
+        switch (action)
+        {
+            case "region": _capture?.Begin(); break;
+            case "screen": _capture?.BeginFullscreen(); break;
+            case "last": _capture?.BeginLastRegion(); break;
+            case "timer": _capture?.BeginTimed(); break;
+            case "record": _record?.Toggle(); break;
         }
     }
 
@@ -858,6 +869,21 @@ public partial class App : Application
             _settings.Save();
         };
         menu.Items.Add(shellMenu);
+
+        var hotCorner = new Forms.ToolStripMenuItem("Hot corner (bottom-right)")
+        {
+            CheckOnClick = true,
+            Checked = _settings.HotCornerEnabled,
+            ToolTipText = "Rest the mouse in the bottom-right corner for a capture strip — " +
+                          "works even when Remote Desktop has the keyboard.",
+        };
+        hotCorner.Click += (_, _) =>
+        {
+            _settings.HotCornerEnabled = hotCorner.Checked;
+            _settings.Save();
+            if (_hotCorner is not null) _hotCorner.Enabled = hotCorner.Checked;
+        };
+        menu.Items.Add(hotCorner);
 
         menu.Items.Add("Edit settings", null, (_, _) => OpenSettings());
         menu.Items.Add($"Check for updates  (v{UpdateService.CurrentVersion})",
@@ -1374,6 +1400,7 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         _commands?.Dispose();
+        _hotCorner?.Dispose();
         _record?.Dispose(); // finalizes any in-flight ffmpeg so the MP4 survives
         _peerServer?.Dispose();
         _sync?.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2));

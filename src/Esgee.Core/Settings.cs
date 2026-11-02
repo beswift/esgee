@@ -86,6 +86,14 @@ public sealed class Settings
     /// toggle owns them afterward.</summary>
     public bool ShellMenuConfigured { get; set; }
 
+    /// <summary>Hot corner (docs/CAPTURE-ANYWHERE.md): dwell in the primary
+    /// screen's bottom-right corner to get a capture strip — the trigger that
+    /// still works when Remote Desktop owns the keyboard.</summary>
+    public bool HotCornerEnabled { get; set; } = true;
+
+    /// <summary>How long the cursor must rest in the corner before the strip shows.</summary>
+    public int HotCornerDwellMs { get; set; } = 300;
+
     /// <summary>Recordings at or under this many seconds also get a GIF —
     /// the paste-anywhere artifact. Longer ones stay MP4-only. 0 disables GIFs.</summary>
     public int GifMaxSeconds { get; set; } = 15;
