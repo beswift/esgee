@@ -47,7 +47,11 @@ public partial class ShelfWindow : Window
     private void Anchor()
     {
         var wa = SystemParameters.WorkArea;
-        Left = wa.Right - Width - EdgeGap;
+        // A side-by-side test instance (ESGEE_INSTANCE) stacks bottom-left, so
+        // its cards never sit on top of the real resident's.
+        Left = string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ESGEE_INSTANCE"))
+            ? wa.Right - Width - EdgeGap
+            : wa.Left + EdgeGap;
         Top = wa.Bottom - Height - EdgeGap;
     }
 
@@ -88,11 +92,21 @@ public partial class ShelfWindow : Window
         var hwnd = new WindowInteropHelper(this).Handle;
         if (editing)
         {
+            _focusBeforeNote = Win32.GetForegroundWindow();
             Win32.AllowActivate(hwnd);
             Activate();
         }
-        else Win32.MakeNoActivate(hwnd);
+        else
+        {
+            Win32.MakeNoActivate(hwnd);
+            // Hand the keyboard back to whatever the user was typing in.
+            if (_focusBeforeNote != IntPtr.Zero && _focusBeforeNote != hwnd)
+                Win32.SetForegroundWindow(_focusBeforeNote);
+            _focusBeforeNote = IntPtr.Zero;
+        }
     }
+
+    private IntPtr _focusBeforeNote;
 
     private void Remove(ShotCard card)
     {

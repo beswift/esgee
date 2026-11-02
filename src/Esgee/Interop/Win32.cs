@@ -140,6 +140,13 @@ internal static partial class Win32
         SetWindowLongPtr(hwnd, GWL_EXSTYLE, (IntPtr)ex);
     }
 
+    [LibraryImport("user32.dll")]
+    public static partial IntPtr GetForegroundWindow();
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool SetForegroundWindow(IntPtr hwnd);
+
     /// <summary>Undoes NoActivate (keeps the tool-window style) — only while
     /// the shelf hosts a text field the user clicked into.</summary>
     public static void AllowActivate(IntPtr hwnd)
