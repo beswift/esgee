@@ -25,9 +25,17 @@ namespace Esgee.Capture;
 /// </remarks>
 public sealed class HotCorner : IDisposable
 {
-    private static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(80);
+    // Adaptive poll: 4 Hz while the cursor is nowhere near the corner (almost
+    // always), ~16 Hz only when it's close, dwelling, or the strip is up.
+    private static readonly TimeSpan SlowPoll = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan FastPoll = TimeSpan.FromMilliseconds(60);
+    private const int NearPx = 320;
     private static readonly TimeSpan HideAfter = TimeSpan.FromMilliseconds(450);
     private const int CornerSlop = 3; // px from the true corner that still count
+
+    // Primary-screen bounds, cached: Screen.PrimaryScreen enumerates monitors
+    // on every call, which dominated the idle cost when read per tick.
+    private System.Drawing.Rectangle _screen = Forms.Screen.PrimaryScreen!.Bounds;
 
     private readonly DispatcherTimer _timer;
     private readonly Action<string> _run;
@@ -44,8 +52,17 @@ public sealed class HotCorner : IDisposable
     {
         _run = run;
         _chordFor = chordFor;
-        _timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = Poll };
+        _timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = SlowPoll };
         _timer.Tick += (_, _) => Tick();
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
+    }
+
+    private void OnDisplayChanged(object? sender, EventArgs e) =>
+        _timer.Dispatcher.BeginInvoke(() => _screen = Forms.Screen.PrimaryScreen!.Bounds);
+
+    private void SetPace(TimeSpan interval)
+    {
+        if (_timer.Interval != interval) _timer.Interval = interval;
     }
 
     public bool Enabled
@@ -62,13 +79,14 @@ public sealed class HotCorner : IDisposable
     private void Tick()
     {
         var pos = Forms.Cursor.Position; // physical pixels (the app is PerMonitorV2)
-        var screen = Forms.Screen.PrimaryScreen!.Bounds;
+        var screen = _screen;
         var inCorner = pos.X >= screen.Right - CornerSlop && pos.X < screen.Right &&
                        pos.Y >= screen.Bottom - CornerSlop && pos.Y < screen.Bottom;
         var now = DateTime.UtcNow;
 
         if (_strip is { IsVisible: true })
         {
+            SetPace(FastPoll);
             if (inCorner || OverStrip(pos)) _lastInside = now;
             else if (now - _lastInside > HideAfter) HideStrip();
             return;
@@ -77,8 +95,11 @@ public sealed class HotCorner : IDisposable
         if (!inCorner)
         {
             _inCornerSince = null;
+            var near = screen.Right - pos.X < NearPx && screen.Bottom - pos.Y < NearPx;
+            SetPace(near ? FastPoll : SlowPoll);
             return;
         }
+        SetPace(FastPoll);
         _inCornerSince ??= now;
         if (now - _inCornerSince >= Dwell)
         {
@@ -194,6 +215,7 @@ public sealed class HotCorner : IDisposable
 
     public void Dispose()
     {
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
         _timer.Stop();
         _strip?.Close();
     }

@@ -24,6 +24,8 @@ public static partial class ProjectHub
     /// this recently, not the whole history.</summary>
     private static readonly TimeSpan FirstReadWindow = TimeSpan.FromHours(2);
 
+    private static readonly SemaphoreSlim InboxGate = new(1, 1);
+
     private const int HookMaxItems = 10;
     private const int HookMaxChars = 9000; // Claude Code caps hook context at 10,000
 
@@ -78,7 +80,10 @@ public static partial class ProjectHub
             ["window"] = window,
             ["app"] = app,
         };
-        await File.AppendAllTextAsync(project.InboxPath, line.ToJsonString() + "\n");
+        // Burst captures file concurrently; appends to one inbox must not collide.
+        await InboxGate.WaitAsync();
+        try { await File.AppendAllTextAsync(project.InboxPath, line.ToJsonString() + "\n"); }
+        finally { InboxGate.Release(); }
         Log.Info($"project {project.Name}: filed shot {shot.Id} as #{seq} -> {target}");
         return seq;
     }
