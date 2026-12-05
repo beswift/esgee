@@ -202,8 +202,13 @@ internal sealed class UpdateService
             }
 
             // ping as a sleep: `timeout` refuses to run without a console stdin.
+            // explorer.exe, not `start`: it hands the launch to the running
+            // shell, so the resident never inherits whatever context ran
+            // Update.exe — on 2026-11-28 that was the Claude desktop app's
+            // file-system container, and the resident came back inside it
+            // (CommandChannel.StartResidentDetached does the same).
             Process.Start(new ProcessStartInfo("cmd.exe",
-                $"/d /c ping -n 9 127.0.0.1 >nul & start \"\" \"{stub}\"")
+                $"/d /c ping -n 9 127.0.0.1 >nul & explorer.exe \"{stub}\"")
             {
                 UseShellExecute = false,
                 CreateNoWindow = true,

@@ -58,18 +58,68 @@ Images are sized for vision models: a capture that fits (≤ 1568 px long edge,
 and sent as JPEG (ultrawide grabs land around 200 KB). Remote captures are
 pulled into the local peer cache so every path an agent sees is a real file.
 
-Setup — tray → **Project ▸ Copy agent setup (MCP)** copies both of these:
+### Connect my agents (on by default)
 
-```
-claude mcp add --scope user --transport stdio esgee -- "%LOCALAPPDATA%\esgee\current\esgee.exe" --mcp
+Tray → **Connect my agents (Claude Code + Codex)**. Installed copies turn it on
+by themselves once, on the first start of a version that has it — machines
+nobody can reach to click anything get connected with the update — and say so
+in one notification (only if it changed something). From then on the toggle
+is yours: off sticks, through every update. Under it the tray shows
+*✓ connected: Claude Code, Codex* (or the first problem; hover for detail).
+What the toggle does, each piece idempotent and touching only its own slot:
+
+| Agent | What esgee does |
+|---|---|
+| Claude Code | `claude mcp add --scope user --transport stdio esgee "<exe>" mcp` through Claude's own CLI (never hand-editing the big shared `~/.claude.json`). Decided by *reading* the file, so a healthy setup spawns nothing. |
+| Codex | Adds or replaces the `[mcp_servers.esgee]` table in `~/.codex/config.toml`: backup beside it (`config.toml.esgee-backup-<time>`, newest 3 kept), only that table's lines change, atomic replace, TOML literal strings for Windows paths. |
+| Claude Code skill | `~/.claude/skills/esgee/SKILL.md`, shipped inside the app: tells agents to call `latest_captures` / `search_captures` when you say "this screenshot", "what I just captured", "look at my screen", "the bug on SwiftHub", to use `take_screenshot` to check UI, and to read `.esgee/inbox.jsonl` + sidecars in project folders. A `SKILL.md` there without esgee's marker is yours and is left alone. |
+
+- `<exe>` is `%LOCALAPPDATA%\esgee\current\esgee.exe`, which Velopack keeps
+  stable across updates (a dev build on an installed machine registers the
+  install, not itself).
+- **Self-repairing:** with the toggle on, the resident re-checks 20 s after
+  every start and silently puts back whatever an update, a reinstall, or
+  another tool knocked out (log lines `agents:`). An existing registration
+  that already launches this esgee — including the older `--mcp` spelling —
+  is left exactly as it is.
+- Turning the toggle off removes all three.
+- Agents missing from a machine are skipped (*not on this machine*); install
+  one later and the next start connects it. Claude Code needs its `claude` CLI
+  (PATH, `~\.local\bin`, or an npm shim) for esgee to register it.
+- From a terminal: `esgee --agents status|connect|disconnect`. `connect` and
+  `disconnect` go through the running resident, so they flip the same toggle.
+
+Copy-paste remains for other agents or by hand: tray → **Project ▸ Copy agent
+setup (MCP)**. Its `claude mcp add` line uses a bare `mcp` verb on purpose —
+Windows PowerShell strips a `--` separator (even quoted) before `claude` sees
+it, so the familiar `-- "<exe>" --mcp` form fails there with
+`unknown option '--mcp'`. esgee accepts its verbs with or without dashes.
+
+Why the resident does this rather than a script an agent runs: on alphalfa,
+agent shells live inside the Claude desktop app's MSIX file-system container
+(docs/NOTES.md "Launched inside another app's container"); the resident runs
+outside it, so the `claude` it spawns sees the real files.
+
+### Linux boxes (`esgee-node mcp`)
+
+Agents on a Linux machine with no esgee desktop (minimax) get the mesh tools
+from the node binary:
+
+```bash
+esgee-node mcp --archive-root <node archive> --token-file <path to PeerToken>
+esgee-node agents connect --archive-root <node archive> --token-file <path>   # registers exactly that
 ```
 
-```toml
-# ~/.codex/config.toml
-[mcp_servers.esgee]
-command = 'C:\Users\<you>\AppData\Local\esgee\current\esgee.exe'
-args = ["--mcp"]
-```
+Same server as the app's — `latest_captures`, `search_captures`,
+`get_capture`, `get_screen_text`, `list_machines`, images sized the same way
+(ImageSharp instead of WPF) — minus `take_screenshot` (no screen) and the
+project tools (projects live on desktops). Point `--archive-root` at the
+archive the node serves: the mesh skips peers that report this machine's own
+name, so a different, empty archive would hide the node's captures. The token
+is never written to `settings.json` or to the agents' configs (`agents`
+refuses a raw `--token`); `--token-file` is read at each start. `agents`
+registers with Claude Code via `claude mcp add-json` (the args carry dashes)
+and installs the same skill.
 
 Without MCP, the same reach is one command away:
 `esgee --latest [n] [--from any|local|MACHINE]` prints the newest captures
@@ -131,6 +181,11 @@ updates the far sidecar.
   pushes never carry them.
 - The Claude Code hook writes only `.claude/settings.local.json` (Claude Code's
   uncommitted per-user file) and adds it to `.git/info/exclude`.
+- "Connect my agents" edits other apps' config files, and is on by default
+  for installed copies (dev builds and `ESGEE_INSTANCE` test residents never
+  take the default). It writes only esgee's own entries (the `esgee` MCP server, the
+  `[mcp_servers.esgee]` table, `skills/esgee/`), and backs up config.toml
+  before every write.
 
 ## Test harness knobs
 
@@ -139,6 +194,11 @@ updates the far sidecar.
 - `ESGEE_SETTINGS=<json>` — scratch settings file.
 - `ESGEE_MACHINE=<name>` — what this process calls itself on the mesh, so a
   headless `--serve` instance can play "another machine" for routing tests.
+- `USERPROFILE` / `HOME` (or `CLAUDE_CONFIG_DIR`, `CODEX_HOME`) — a scratch
+  home for "Connect my agents": the `claude` and `codex` CLIs follow them too,
+  so `esgee --agents connect` plus `claude mcp get esgee` / `codex mcp get
+  esgee` verify the whole thing without touching real configs. `--exe <path>`
+  registers a specific build.
 
 ## Not built yet (next candidates)
 

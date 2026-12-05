@@ -22,9 +22,11 @@ text that was on screen**.
 - **Capture from anywhere** — hot corner (works over full-screen Remote
   Desktop), right-click menu, Start-menu actions, a mouse button, the
   archive's **+**, or `esgee --capture region`.
-- **Agents see your screenshots** — an MCP server for Claude Code / Codex
+- **Agents see your screenshots** — **Connect my agents** (on by default for
+  installed copies; tray toggle) gives Claude Code and Codex an MCP server
   (latest capture from *any* of your machines, screen-text search, take a
-  screenshot), plus **projects** that file captures straight into a repo and
+  screenshot) and a skill that tells them to use it instead of asking you to
+  paste; esgee re-checks it at every start. Plus **projects** that file captures straight into a repo and
   announce them to Claude on your next message.
   [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md)
 
@@ -136,12 +138,16 @@ esgee --capture screen --wait                # take one, print its path
 ```
 
 Point an agent at these and it can retrieve "that error dialog from last
-Tuesday" by content. Better: give it the MCP server
-(`claude mcp add --scope user --transport stdio esgee -- "<path to esgee.exe>" --mcp`;
-tray → Project ▸ *Copy agent setup* has the exact commands for Claude Code and
-Codex), and use **projects** so new captures announce themselves to Claude —
-see [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md). See [AGENTS.md](AGENTS.md) for repo conventions if
-you're pointing an agent at the codebase itself.
+Tuesday" by content. Better: tray → **Connect my agents (Claude Code + Codex)**
+registers the MCP server with both (Claude Code through its own CLI, Codex in
+`~/.codex/config.toml`) and installs an `esgee` Claude Code skill; the tray
+shows *✓ connected*, and every start re-checks and repairs it. Same thing from
+a terminal: `esgee --agents connect` (`status`, `disconnect`). On a Linux box,
+`esgee-node agents connect --archive-root <dir> --token-file <path>` does it
+for `esgee-node mcp`. Use **projects** so new captures announce themselves to
+Claude — see [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md). See
+[AGENTS.md](AGENTS.md) for repo conventions if you're pointing an agent at the
+codebase itself.
 
 ## Building from source
 

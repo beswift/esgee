@@ -305,6 +305,71 @@ even when stdin is redirected — read `Console.OpenStandardInput()` instead
 test instance can briefly own the foreground through its message-only hotkey
 window, so window-context tests need a real app in front.
 
+### Launched inside another app's container
+
+The Claude desktop app is MSIX-packaged. The Claude Code processes it starts
+carry **no** package identity (`GetCurrentPackageFullName` → 15700), yet they
+— and everything they spawn, including an agent's `esgee mcp` — still run
+under the package's file-system virtualization: anything in
+`%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Local\esgee\` is merged
+**over** the real `%LOCALAPPDATA%\esgee\`. With no such folder, those
+processes read and write the real files (log appends land in the real log).
+With one, they see whatever it holds.
+
+2026-11-28, alphalfa: that folder held a whole stale install (August
+`current\`, `Update.exe`, a test `settings.json` pointing at
+`build\tmp\client-archive` with peers off) left by container-run testing.
+Registering the MCP server (`claude mcp add` + its health check) ran esgee
+through that view: the **old shadow binary** still auto-applied updates at
+launch, so it applied v0.3.5, Velopack's apply **force-stopped the real
+resident**, and the post-update hook relaunched a resident inside the
+container — archiving to the test folder, off the mesh, until restarted by
+hand. Every agent MCP server meanwhile served the test archive.
+
+Defenses, all cheap:
+- The real resident retires any shadow at startup (`ContainerShadows.Heal`,
+  logged as `container shadows:`), keeping it under
+  `%LOCALAPPDATA%\esgee\container-shadows\`.
+- The post-update relaunch goes through `explorer.exe`, which hands it to the
+  running shell — outside any container — like `StartResidentDetached`.
+- A process that *does* carry a package identity never becomes the resident
+  or opens the archive itself; it hands off to the shell / the resident.
+- Verifying from an agent shell on Windows: assume this view. Read the real
+  log via a scheduled task (`schtasks /create … /tr <a .cmd>`), and start the
+  resident with `explorer.exe "<exe>"`, never as a child.
+
+### Connecting agents (Claude Code, Codex)
+
+The tray's "Connect my agents" (`Esgee.Core/Agents/`) replaced pasting
+commands, which went wrong three ways: `--` eaten by Windows PowerShell,
+`\U`/`\b` in a Windows path eaten by a shell `printf` into config.toml, and
+HQ/SwiftHub never set up at all because nobody can SSH there. Choices:
+
+- **Claude Code through its CLI, decided by reading.** `~/.claude.json` is a
+  few hundred KB that every Claude Code process rewrites; only its CLI edits
+  it. esgee reads `mcpServers.esgee` (shared read, retried mid-rewrite) and
+  spawns `claude` only to repair, so the at-every-start check is free.
+  An npm `claude.cmd` shim is resolved to the native `claude.exe` beside it
+  (no cmd.exe re-parsing); the resident's logon-time PATH is topped up from
+  the registry so a CLI installed since is still found.
+- **No `--` when esgee spawns `claude` either**: the app's args (`mcp`) have no
+  dash. The node's do (`--archive-root`), so it uses `claude mcp add-json`,
+  where the whole entry is one argv element.
+- **Codex by hand, surgically.** A line scanner that understands table
+  headers, multi-line strings and multi-line arrays finds every line of
+  `[mcp_servers.esgee]` and its subtables; nothing else changes (BOM, CRLF and
+  a missing final newline survive). Shapes it won't edit around — `esgee =
+  {…}` inside `[mcp_servers]`, dotted `mcp_servers.esgee.x` keys — would make
+  a second table a duplicate key that stops Codex loading the file, so it
+  reports them instead. Write = backup, temp file, `File.Replace`, and only if
+  the bytes are still what was read (Codex rewrites its own config).
+- **"Matches" ignores dashes on the verb**, so alphalfa's hand-made
+  `args = ["--mcp"]` counts as connected and is never churned.
+- **Scratch-home testing** works because esgee resolves homes like the agents
+  do: `USERPROFILE`/`HOME` env first (`GetFolderPath` ignores them), then
+  `CLAUDE_CONFIG_DIR`/`CODEX_HOME`. A CLI on a scratch home never hands
+  `--agents connect` to the real resident.
+
 ## Known gaps
 
 - Shelf/overlay anchor to the primary display work area; multi-monitor

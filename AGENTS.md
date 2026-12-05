@@ -25,7 +25,18 @@ esgee --latest [n] [--from any|local|MACHINE]  # newest across ALL the user's ma
 esgee --capture screen|last|region --wait      # take a capture now; prints "ok <id> <path>"
 esgee --mcp                                    # stdio MCP server (latest/search/get/take_screenshot/projects)
 esgee --projects                               # projects; captures land in <folder>/.esgee/captures + inbox.jsonl
+esgee --agents [status|connect|disconnect]     # register esgee with Claude Code + Codex (= tray "Connect my agents")
+esgee-node mcp --archive-root <dir> [--token-file <path>]   # Linux: the mesh tools, no take_screenshot
 ```
+
+Testing "Connect my agents": never against the user's real `~/.claude.json`
+or `~/.codex/config.toml`. Set `USERPROFILE`/`HOME` (or `CLAUDE_CONFIG_DIR`,
+`CODEX_HOME`) to a scratch home — Claude Code, Codex and esgee all follow
+them, and a CLI on a scratch home never hands `--agents connect|disconnect`
+to the user's resident (which acts on the real home). To drive the tray's
+code path, run a test resident (`ESGEE_INSTANCE`, `ESGEE_SETTINGS` with
+`"AgentsConnected": true`) started from that same scratch environment; the
+CLI with the same `ESGEE_INSTANCE` talks to it.
 
 If the working directory is inside an esgee project, `.esgee/inbox.jsonl` and
 the `.md` sidecars next to each capture say what the user captured and why
