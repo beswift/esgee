@@ -52,6 +52,8 @@ internal static partial class CommandCli
                 return Send("record");
             case "mcp":
                 return RunMcp();
+            case "agents":
+                return RunAgents(args.Skip(1).ToList());
             case "project-hook":
                 return RunProjectHook();
             case "projects":
@@ -105,6 +107,74 @@ internal static partial class CommandCli
             Log.Error($"mcp: fatal: {ex}");
             return 1;
         }
+    }
+
+    /// <summary>
+    /// esgee --agents [status|connect|disconnect] [--exe &lt;path&gt;]
+    /// The tray's "Connect my agents", headless. status is read-only, right
+    /// here. connect/disconnect go to the running resident when there is one:
+    /// that flips the same toggle the startup repair honors (a CLI writing
+    /// settings.json under a running resident would be overwritten by its
+    /// next save) and runs the work outside any app container. With no
+    /// resident (or an older one) they act right here. --exe registers a
+    /// specific build instead of the installed one, always here — for testing.
+    /// </summary>
+    private static int RunAgents(List<string> rest)
+    {
+        AttachConsole(AttachParentProcess);
+        var at = rest.FindIndex(a => a.TrimStart('-').Equals("exe", StringComparison.OrdinalIgnoreCase));
+        string? exe = null;
+        if (at >= 0 && at + 1 < rest.Count)
+        {
+            exe = rest[at + 1];
+            rest.RemoveRange(at, 2);
+        }
+
+        var target = AgentLink.Target(exe);
+        var sub = rest.FirstOrDefault()?.TrimStart('-').ToLowerInvariant() ?? "status";
+
+        // The resident acts on the real home. A CLI pointed at a scratch one
+        // (USERPROFILE / CLAUDE_CONFIG_DIR / CODEX_HOME — test harnesses)
+        // must never hand off to it, or the test would edit the user's real
+        // configs; an ESGEE_INSTANCE test resident (its own pipe, started by
+        // the harness from the scratch environment) is fine.
+        var testResident = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ESGEE_INSTANCE"));
+        var realHome = string.Equals(new Agents.AgentPaths().Home.TrimEnd('\\'),
+                           Environment.GetFolderPath(Environment.SpecialFolder.UserProfile).TrimEnd('\\'),
+                           StringComparison.OrdinalIgnoreCase)
+                       && Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR") is null or ""
+                       && Environment.GetEnvironmentVariable("CODEX_HOME") is null or "";
+
+        if (exe is null && (realHome || testResident) && sub is "connect" or "disconnect")
+        {
+            // Never auto-start a resident for this (same rule as the MCP server).
+            var reply = Task.Run(() => CommandChannel.SendAsync($"agents {sub}",
+                    TimeSpan.FromMilliseconds(800), TimeSpan.FromMinutes(3)))
+                .GetAwaiter().GetResult();
+            if (reply is not null && !reply.StartsWith("error unknown command", StringComparison.Ordinal))
+            {
+                Console.WriteLine($"esgee mcp server: {target} (via the running esgee; tray toggle {(sub == "connect" ? "on" : "off")})");
+                var space = reply.IndexOf(' ');
+                foreach (var line in (space < 0 ? "" : reply[(space + 1)..]).Split(" | ", StringSplitOptions.RemoveEmptyEntries))
+                    Console.WriteLine(line);
+                return reply.StartsWith("ok", StringComparison.Ordinal) ? 0 : 1;
+            }
+        }
+
+        IReadOnlyList<Agents.AgentReport>? reports = sub switch
+        {
+            "status" => Agents.AgentSetup.Status(target),
+            "connect" => Agents.AgentSetup.Connect(target),
+            "disconnect" => Agents.AgentSetup.Disconnect(target),
+            _ => null,
+        };
+        if (reports is null) return Fail("usage: esgee --agents [status|connect|disconnect] [--exe <path>]");
+
+        Console.WriteLine($"esgee mcp server: {target}");
+        foreach (var r in reports) Console.WriteLine(r);
+        return sub == "disconnect"
+            ? reports.All(r => r.State is Agents.AgentState.Off or Agents.AgentState.NotInstalled) ? 0 : 1
+            : reports.All(r => r.Ok) ? 0 : 1;
     }
 
     /// <summary>

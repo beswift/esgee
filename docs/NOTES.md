@@ -338,6 +338,38 @@ Defenses, all cheap:
   log via a scheduled task (`schtasks /create … /tr <a .cmd>`), and start the
   resident with `explorer.exe "<exe>"`, never as a child.
 
+### Connecting agents (Claude Code, Codex)
+
+The tray's "Connect my agents" (`Esgee.Core/Agents/`) replaced pasting
+commands, which went wrong three ways: `--` eaten by Windows PowerShell,
+`\U`/`\b` in a Windows path eaten by a shell `printf` into config.toml, and
+HQ/SwiftHub never set up at all because nobody can SSH there. Choices:
+
+- **Claude Code through its CLI, decided by reading.** `~/.claude.json` is a
+  few hundred KB that every Claude Code process rewrites; only its CLI edits
+  it. esgee reads `mcpServers.esgee` (shared read, retried mid-rewrite) and
+  spawns `claude` only to repair, so the at-every-start check is free.
+  An npm `claude.cmd` shim is resolved to the native `claude.exe` beside it
+  (no cmd.exe re-parsing); the resident's logon-time PATH is topped up from
+  the registry so a CLI installed since is still found.
+- **No `--` when esgee spawns `claude` either**: the app's args (`mcp`) have no
+  dash. The node's do (`--archive-root`), so it uses `claude mcp add-json`,
+  where the whole entry is one argv element.
+- **Codex by hand, surgically.** A line scanner that understands table
+  headers, multi-line strings and multi-line arrays finds every line of
+  `[mcp_servers.esgee]` and its subtables; nothing else changes (BOM, CRLF and
+  a missing final newline survive). Shapes it won't edit around — `esgee =
+  {…}` inside `[mcp_servers]`, dotted `mcp_servers.esgee.x` keys — would make
+  a second table a duplicate key that stops Codex loading the file, so it
+  reports them instead. Write = backup, temp file, `File.Replace`, and only if
+  the bytes are still what was read (Codex rewrites its own config).
+- **"Matches" ignores dashes on the verb**, so alphalfa's hand-made
+  `args = ["--mcp"]` counts as connected and is never churned.
+- **Scratch-home testing** works because esgee resolves homes like the agents
+  do: `USERPROFILE`/`HOME` env first (`GetFolderPath` ignores them), then
+  `CLAUDE_CONFIG_DIR`/`CODEX_HOME`. A CLI on a scratch home never hands
+  `--agents connect` to the real resident.
+
 ## Known gaps
 
 - Shelf/overlay anchor to the primary display work area; multi-monitor

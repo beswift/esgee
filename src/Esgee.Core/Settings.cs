@@ -152,6 +152,12 @@ public sealed class Settings
     /// pushed there and filed on arrival.</summary>
     public string ActiveProject { get; set; } = "";
 
+    /// <summary>Tray "Connect my agents": esgee keeps itself registered with
+    /// Claude Code (user-scope MCP server + the esgee skill) and Codex
+    /// (~/.codex/config.toml), re-checking and repairing at every resident
+    /// start. Off by default — it edits other apps' config files.</summary>
+    public bool AgentsConnected { get; set; }
+
     /// <summary>settings.json's location. ESGEE_SETTINGS overrides it — the
     /// same harness escape `--archive-root` gives the archive, so load/save
     /// behavior is testable against a scratch file instead of the real one.</summary>

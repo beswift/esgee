@@ -48,6 +48,10 @@ public partial class App : Application
     private int _lastPeerCount = -1;
     private DateTime _lastPeerCountAt = DateTime.MinValue;
     private readonly UpdateService _update = new();
+    private Forms.ToolStripMenuItem? _agentsStatus;
+    private IReadOnlyList<Agents.AgentReport>? _agentReports;
+    private bool _agentsBusy;
+    private DateTime _agentsCheckedAt = DateTime.MinValue;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -273,6 +277,19 @@ public partial class App : Application
                 ShellMenu.Set(true, exe);
             }
         }
+
+        // "Connect my agents" is a promise kept at every start: whatever an
+        // update, a reinstall, or another tool knocked out is put back quietly.
+        // A healthy setup costs three file reads; the claude CLI only runs to
+        // repair. Delayed so it never competes with startup. Safe in a test
+        // instance too: AgentLink.Target names the real install whenever one
+        // exists, so a throwaway install can never become what agents launch.
+        if (_settings.AgentsConnected)
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(TimeSpan.FromSeconds(20));
+                await RunAgentSetup(connect: true, announce: false);
+            });
 
         _update.StartBackgroundChecks(quietForRestart: () =>
         {
@@ -701,19 +718,19 @@ public partial class App : Application
             $"New captures are also filed into {project.CapturesDir}.", Forms.ToolTipIcon.Info);
     }
 
+    /// <summary>For agents "Connect my agents" doesn't cover (or a machine
+    /// where it can't run): the same registration as text to paste.</summary>
     private void CopyAgentSetup()
     {
-        var exe = Environment.ProcessPath!;
+        var target = AgentLink.Target();
         var text =
             "# Claude Code (all projects):\n" +
             // Bare `mcp`, no `--`: Windows PowerShell strips `--` (even quoted)
             // before claude sees it, so the dashed form fails there with
             // "unknown option '--mcp'". This form works in pwsh, cmd and bash.
-            $"claude mcp add --scope user --transport stdio esgee \"{exe}\" mcp\n\n" +
+            $"claude mcp add --scope user --transport stdio esgee \"{target.Exe}\" mcp\n\n" +
             "# Codex: add to ~/.codex/config.toml\n" +
-            "[mcp_servers.esgee]\n" +
-            $"command = '{exe}'\n" +
-            "args = [\"--mcp\"]\n";
+            Agents.AgentSetup.CodexBlock(target);
         try
         {
             System.Windows.Clipboard.SetText(text);
@@ -721,6 +738,107 @@ public partial class App : Application
                 "Paste into a terminal (Claude Code) or ~/.codex/config.toml (Codex).", Forms.ToolTipIcon.Info);
         }
         catch (Exception ex) { Log.Warn($"copy agent setup failed: {ex.Message}"); }
+    }
+
+    /// <summary>Connect (or disconnect) Claude Code + Codex on a pool thread —
+    /// it may spawn the claude CLI — then update the tray line. With
+    /// <paramref name="announce"/> (a click), a notification says how it went;
+    /// the startup repair is silent: the log and the tray line carry it.</summary>
+    private Task<IReadOnlyList<Agents.AgentReport>> RunAgentSetup(bool connect, bool announce)
+    {
+        var target = AgentLink.Target();
+        Dispatcher.BeginInvoke(() => { _agentsBusy = true; UpdateAgentsStatus(); });
+        return Task.Run(() =>
+        {
+            IReadOnlyList<Agents.AgentReport> reports;
+            try
+            {
+                reports = connect ? Agents.AgentSetup.Connect(target) : Agents.AgentSetup.Disconnect(target);
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"agents: setup crashed: {ex}");
+                reports = [new(Agents.AgentSetup.ClaudeCode, Agents.AgentState.Failed, ex.Message)];
+            }
+            foreach (var r in reports) Log.Info($"agents: {r}");
+            if (!announce && reports.All(r => r.Ok && !r.Changed)) Log.Info("agents: all connected, nothing to repair");
+
+            Dispatcher.BeginInvoke(() =>
+            {
+                _agentsBusy = false;
+                _agentReports = reports;
+                _agentsCheckedAt = DateTime.UtcNow;
+                UpdateAgentsStatus();
+                Log.Info($"agents: tray shows \"{_agentsStatus?.Text.Trim()}\"");
+                if (!announce) return;
+                var failed = reports.Where(r => !r.Ok && r.State != Agents.AgentState.Off).ToList();
+                if (connect)
+                {
+                    var on = reports.Where(r => r.State == Agents.AgentState.Connected && r.Agent != Agents.AgentSetup.Skill)
+                        .Select(r => r.Agent).ToList();
+                    _tray.ShowBalloonTip(8000,
+                        failed.Count > 0 ? $"esgee couldn't connect {failed[0].Agent}"
+                            : on.Count > 0 ? $"{string.Join(" and ", on)} can use esgee"
+                            : "No Claude Code or Codex found",
+                        Truncate(failed.Count > 0 ? failed[0].Detail
+                            : on.Count > 0 ? "New sessions get your latest captures from every machine, screen-text search, and screenshots on request."
+                            : "Install either one, then turn this on again (esgee also re-checks at every start).", 255),
+                        failed.Count > 0 ? Forms.ToolTipIcon.Warning : Forms.ToolTipIcon.Info);
+                }
+                else
+                {
+                    _tray.ShowBalloonTip(6000,
+                        failed.Count > 0 ? $"esgee couldn't disconnect {failed[0].Agent}" : "Agents disconnected",
+                        Truncate(failed.Count > 0 ? failed[0].Detail : "esgee's MCP server and skill are removed from Claude Code and Codex.", 255),
+                        failed.Count > 0 ? Forms.ToolTipIcon.Warning : Forms.ToolTipIcon.Info);
+                }
+            });
+            return reports;
+        });
+    }
+
+    /// <summary>The toggle, from the tray or the command channel (`esgee
+    /// --agents connect|disconnect`): flips the setting the startup repair
+    /// honors, then does the work.</summary>
+    private Task<IReadOnlyList<Agents.AgentReport>> SetAgentsConnected(bool on)
+    {
+        _settings.AgentsConnected = on;
+        _settings.Save();
+        Log.Info($"agents: toggle {(on ? "on" : "off")}");
+        return RunAgentSetup(connect: on, announce: true);
+    }
+
+    /// <summary>The status line under the toggle; refreshes itself in the
+    /// background (read-only, throttled) when the menu opens.</summary>
+    private void UpdateAgentsStatus(bool refresh = false)
+    {
+        if (_agentsStatus is null) return;
+        _agentsStatus.Visible = _settings.AgentsConnected || _agentsBusy;
+        if (_agentsBusy)
+        {
+            _agentsStatus.Text = "    working…";
+            return;
+        }
+        if (_agentReports is { } reports)
+        {
+            _agentsStatus.Text = "    " + AgentLink.Summary(reports);
+            _agentsStatus.ToolTipText = string.Join("\n", reports.Select(r => $"{r.Agent}: {r.Detail}"));
+        }
+        else _agentsStatus.Text = "    checking…";
+
+        if (!refresh || !_settings.AgentsConnected || DateTime.UtcNow - _agentsCheckedAt < TimeSpan.FromSeconds(15)) return;
+        _agentsCheckedAt = DateTime.UtcNow;
+        var target = AgentLink.Target();
+        _ = Task.Run(() =>
+        {
+            var fresh = Agents.AgentSetup.Status(target);
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (_agentsBusy) return; // a connect/disconnect result is on its way
+                _agentReports = fresh;
+                UpdateAgentsStatus();
+            });
+        });
     }
 
     /// <summary>Raised on the UI thread when one of esgee's own capture paths
@@ -757,6 +875,22 @@ public partial class App : Application
             case "archive":
                 await Dispatcher.InvokeAsync(OpenArchiveWindow);
                 return "ok";
+
+            case "agents":
+            {
+                bool? on = words.ElementAtOrDefault(1)?.ToLowerInvariant() switch
+                {
+                    "on" or "connect" => true,
+                    "off" or "disconnect" => false,
+                    _ => null,
+                };
+                if (on is null) return "error usage: agents connect|disconnect";
+                var reports = await await Dispatcher.InvokeAsync(() => SetAgentsConnected(on.Value));
+                var ok = on.Value
+                    ? reports.All(r => r.Ok)
+                    : reports.All(r => r.State is Agents.AgentState.Off or Agents.AgentState.NotInstalled);
+                return $"{(ok ? "ok" : "error")} {string.Join(" | ", reports)}";
+            }
 
             case "project":
                 switch (words.ElementAtOrDefault(1)?.ToLowerInvariant())
@@ -976,6 +1110,24 @@ public partial class App : Application
             if (_hotCorner is not null) _hotCorner.Enabled = hotCorner.Checked;
         };
         menu.Items.Add(hotCorner);
+
+        var agents = new Forms.ToolStripMenuItem("Connect my agents (Claude Code + Codex)")
+        {
+            CheckOnClick = true,
+            Checked = _settings.AgentsConnected,
+            ToolTipText = "Gives Claude Code and Codex on this PC esgee's tools — your latest capture from " +
+                          "any machine, screen-text search, take a screenshot — plus a skill telling them " +
+                          "to use those instead of asking you to paste. Re-checked every time esgee starts.",
+        };
+        agents.Click += (_, _) => _ = SetAgentsConnected(agents.Checked);
+        _agentsStatus = new Forms.ToolStripMenuItem { Enabled = false, Visible = false };
+        menu.Opening += (_, _) =>
+        {
+            agents.Checked = _settings.AgentsConnected;
+            UpdateAgentsStatus(refresh: true);
+        };
+        menu.Items.Add(agents);
+        menu.Items.Add(_agentsStatus);
 
         menu.Items.Add("Edit settings", null, (_, _) => OpenSettings());
         menu.Items.Add($"Check for updates  (v{UpdateService.CurrentVersion})",

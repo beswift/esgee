@@ -19,6 +19,7 @@ namespace Esgee;
 ///   capture region|screen|last|timer [wait] → "ok" | "ok &lt;id&gt; &lt;path&gt;" | "cancelled" | "busy" | "error …"
 ///   record                                → "ok started" | "ok stopped"
 ///   archive                               → "ok"
+///   agents connect|disconnect             → "ok|error &lt;report&gt; | &lt;report&gt; | …" (flips the tray toggle)
 /// CurrentUserOnly on both ends: another account on the machine can't connect.
 /// </remarks>
 public static class CommandChannel

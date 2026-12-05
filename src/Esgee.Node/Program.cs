@@ -1,4 +1,6 @@
 using System.Runtime.InteropServices;
+using Esgee.Agents;
+using Esgee.Mcp;
 using Esgee.Peers;
 using Esgee.Store;
 
@@ -35,6 +37,13 @@ internal static class Program
         // a server that blocks forever on a search-shaped command line.
         if (Cli.TryRun([.. list], settings)) return 0;
 
+        // Agent verbs, by position like the app's (dashes optional).
+        switch (list.FirstOrDefault()?.TrimStart('-').ToLowerInvariant())
+        {
+            case "mcp": return RunMcp(list, settings);
+            case "agents": return RunAgents(list, rootOverride);
+        }
+
         // "serve-share" before "serve": the flags are distinct strings, but the
         // longer one must never be reachable only when the shorter is absent.
         if (HasFlag(list, "serve-share"))
@@ -58,6 +67,15 @@ internal static class Program
               esgee-node --recent [n]        [--archive-root <dir>]
               esgee-node --search <words...> [--archive-root <dir>]
               esgee-node --doctor            [--archive-root <dir>]
+              esgee-node mcp    [--archive-root <dir>] [--token <t> | --token-file <path>]
+              esgee-node agents [status|connect|disconnect] [--archive-root <dir>] [--token-file <path>]
+
+            mcp is a stdio MCP server for agents on this box: the mesh's
+            latest captures, OCR search, and capture images, over this
+            archive plus every peer the token reaches (no take_screenshot -
+            a node has no screen). agents registers exactly that command line
+            with Claude Code (user scope, via the claude CLI) and Codex
+            (~/.codex/config.toml), and installs the esgee Claude Code skill.
 
             --serve binds the machine's Tailscale IPv4 unless --bind names a
             specific interface address (127.0.0.1 is fine for local testing;
@@ -243,6 +261,81 @@ internal static class Program
             (hint is null ? "" : $", hint '{hint.Trim()}'") +
             "; rewrite the host if members reach this node at a different address");
         return 0;
+    }
+
+    /// <summary>`esgee-node mcp`: the same Core MCP server the app runs, for
+    /// agents on this box (Claude Code / Codex on minimax) — this archive plus
+    /// every peer the token reaches. No take_screenshot (no screen here) and no
+    /// project tools (projects live on desktops). stdout is the agent's
+    /// protocol pipe: problems go to stderr and esgee.log, never stdout.</summary>
+    private static int RunMcp(List<string> args, Settings settings)
+    {
+        var token = TakeOption(args, "token");
+        if (ReadTokenFile(args, ref token) is { } tokenFileError)
+        {
+            Console.Error.WriteLine(tokenFileError);
+            return 1;
+        }
+        if (RejectLeftovers(args, "mcp") is { } leftoverError)
+        {
+            Console.Error.WriteLine(leftoverError);
+            return 2;
+        }
+        // In memory only — a node never writes a token into settings.json.
+        if (!string.IsNullOrWhiteSpace(token)) settings.PeerToken = token.Trim();
+
+        try
+        {
+            using var store = new ShotStore(settings.ArchiveRoot);
+            var server = new McpServer(new Mesh(store, settings), new ImageSharpAgentImageEncoder(), capture: null);
+            server.RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput()).GetAwaiter().GetResult();
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"mcp: fatal: {ex}");
+            Console.Error.WriteLine($"esgee-node mcp: {ex.Message}");
+            return 1;
+        }
+    }
+
+    /// <summary>`esgee-node agents [status|connect|disconnect]`: registers
+    /// `&lt;this binary&gt; mcp [--archive-root …] [--token-file …]` the way the
+    /// app's tray toggle registers esgee.exe. A raw --token is refused: it
+    /// would sit in plain text in two agents' configs.</summary>
+    private static int RunAgents(List<string> args, string? archiveRoot)
+    {
+        var tokenFile = TakeOption(args, "token-file");
+        var sub = args.Skip(1).FirstOrDefault()?.TrimStart('-').ToLowerInvariant() ?? "status";
+        if (args.Count > 2 || sub is not ("status" or "connect" or "disconnect"))
+        {
+            Console.Error.WriteLine("usage: esgee-node agents [status|connect|disconnect] [--archive-root <dir>] [--token-file <path>]");
+            return 2;
+        }
+
+        var exe = Environment.ProcessPath;
+        if (exe is null || Path.GetFileNameWithoutExtension(exe).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+        {
+            Console.Error.WriteLine("esgee-node agents: run the esgee-node binary itself (not `dotnet esgee-node.dll`) so agents can launch it");
+            return 2;
+        }
+
+        List<string> mcpArgs = ["mcp"];
+        if (archiveRoot is not null) mcpArgs.AddRange(["--archive-root", Path.GetFullPath(archiveRoot)]);
+        if (tokenFile is not null) mcpArgs.AddRange(["--token-file", Path.GetFullPath(tokenFile)]);
+        var target = new AgentTarget(exe, mcpArgs);
+
+        var reports = sub switch
+        {
+            "connect" => AgentSetup.Connect(target),
+            "disconnect" => AgentSetup.Disconnect(target),
+            _ => AgentSetup.Status(target),
+        };
+        Console.WriteLine($"esgee mcp server: {target}");
+        foreach (var r in reports) Console.WriteLine(r);
+        return sub == "disconnect"
+            ? reports.All(r => r.State is AgentState.Off or AgentState.NotInstalled) ? 0 : 1
+            : reports.All(r => r.Ok) ? 0 : 1;
     }
 
     /// <summary>A missing --port means the verb's default; a MALFORMED one is a
