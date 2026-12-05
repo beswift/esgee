@@ -84,14 +84,17 @@ public sealed class CaptureController
 
     /// <summary>Re-shoots the last committed selection rect — fresh pixels, same
     /// frame. The ShareX trick for iterating on the same UI area. Falls back to
-    /// the region overlay when there's no remembered rect.</summary>
-    public async void BeginLastRegion()
+    /// the region overlay when there's no remembered rect — unless
+    /// <paramref name="interactive"/> is false (an agent on another machine
+    /// asked): then nothing opens, since nobody may be at this screen.</summary>
+    public async void BeginLastRegion(bool interactive = true)
     {
         Log.Info("last-region capture requested");
         if (Busy) return;
 
         if (_settings.LastRegion is not { Length: 4 } last)
         {
+            if (!interactive) { Log.Info("no last region stored; remote request, so no overlay"); return; }
             Log.Info("no last region stored; opening overlay instead");
             Begin();
             return;
@@ -107,8 +110,9 @@ public sealed class CaptureController
             // Monitors may have been rearranged since the rect was saved.
             if (rect.Width < 1 || rect.Height < 1)
             {
-                Log.Warn("stored last region is off-screen; opening overlay instead");
                 frame.Dispose();
+                if (!interactive) { Log.Warn("stored last region is off-screen; remote request, so no overlay"); return; }
+                Log.Warn("stored last region is off-screen; opening overlay instead");
                 Begin();
                 return;
             }

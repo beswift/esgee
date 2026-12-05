@@ -46,4 +46,22 @@ internal sealed class WpfAgentImageEncoder : IAgentImageEncoder
         encoder.Save(ms);
         return (ms.ToArray(), "image/jpeg");
     }
+
+    /// <summary>An agent's hand-off as the PNG the archive stores: a PNG
+    /// passes through byte for byte; anything WIC can decode (JPEG, GIF — first
+    /// frame — BMP, TIFF, WebP with the codec) is re-encoded losslessly.</summary>
+    public (byte[] Png, int Width, int Height) ToPng(string path)
+    {
+        var bytes = File.ReadAllBytes(path);
+        using var input = new MemoryStream(bytes, writable: false);
+        var decoder = BitmapDecoder.Create(input, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+        var frame = decoder.Frames[0];
+        if (decoder is PngBitmapDecoder) return (bytes, frame.PixelWidth, frame.PixelHeight);
+
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(frame));
+        using var output = new MemoryStream();
+        encoder.Save(output);
+        return (output.ToArray(), frame.PixelWidth, frame.PixelHeight);
+    }
 }

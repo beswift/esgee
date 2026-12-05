@@ -17,6 +17,9 @@ namespace Esgee;
 /// Grammar (space-separated, first word is the verb):
 ///   ping                                  → "ok esgee &lt;version&gt;"
 ///   capture region|screen|last|timer [wait] → "ok" | "ok &lt;id&gt; &lt;path&gt;" | "cancelled" | "busy" | "error …"
+///   capture window [wait] &lt;title-or-app&gt;  → same replies; the target is URL-escaped (one word)
+///   show &lt;id&gt; [note]                      → "ok &lt;id&gt; &lt;path&gt;": an agent hand-off already in the
+///                                         archive goes to the shelf + clipboard (note URL-escaped)
 ///   record                                → "ok started" | "ok stopped"
 ///   archive                               → "ok"
 /// CurrentUserOnly on both ends: another account on the machine can't connect.

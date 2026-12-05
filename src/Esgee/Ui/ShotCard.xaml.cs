@@ -395,6 +395,17 @@ public partial class ShotCard : UserControl
             _countdown?.Resume(this);
     }
 
+    // ---- agent hand-off badge ----------------------------------------------------
+
+    /// <summary>Marks the card as something an agent handed over, with its
+    /// one-line note (the full note and the sending machine in the tooltip).</summary>
+    public void ShowAgent(string machine, string? note)
+    {
+        AgentBadgeText.Text = $"✦ {note ?? "from an agent"}";
+        AgentBadge.ToolTip = $"Handed over by an agent on {machine}" + (note is null ? "" : $":\n{note}");
+        AgentBadge.Visibility = Visibility.Visible;
+    }
+
     // ---- project badge + note -------------------------------------------------
 
     private bool _editingNote;

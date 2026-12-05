@@ -22,10 +22,13 @@ text that was on screen**.
 - **Capture from anywhere** — hot corner (works over full-screen Remote
   Desktop), right-click menu, Start-menu actions, a mouse button, the
   archive's **+**, or `esgee --capture region`.
-- **Agents see your screenshots** — an MCP server for Claude Code / Codex
-  (latest capture from *any* of your machines, screen-text search, take a
-  screenshot), plus **projects** that file captures straight into a repo and
-  announce them to Claude on your next message.
+- **Agents see your screenshots — and hand things back** — an MCP server for
+  Claude Code / Codex: latest capture from *any* of your machines, search by
+  screen text, app, window, or time, wait for the capture you're about to take,
+  screenshot a screen or one window (here or, if you allow it, on another
+  machine), and put an agent's image on your shelf ready to paste. Plus
+  **projects** that file captures straight into a repo and announce them to
+  Claude on your next message.
   [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md)
 
 Local-first: nothing leaves your machine unless you enable

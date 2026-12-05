@@ -114,9 +114,16 @@ Defined capabilities:
 | `annotate` | Accepts annotation and comment writes |
 | `record` | Archive may contain `kind: "video"` items with GIF siblings |
 | `projects` | Serves `GET /projects` and files ingested captures that name one of its projects |
+| `wait` | `GET /recent` takes `since=<id>` (rows newer than a cursor) and `wait=<s>` (long-poll) |
+| `filters` | `GET /search` takes `app`, `window`, `since`, `until`, `n`; shot metadata carries `window_title` / `process_name` |
+| `shelf` | `POST /ingest` honors `show: true` — the file also goes to this machine's shelf and clipboard |
+| `capture` | `POST /capture` takes a screenshot on request. Advertised **only while** the user's "Let agents capture this screen" switch is on, so it can appear and disappear between pings |
 
-The Windows implementation answers `["peer", "record", "projects"]` (2026-11;
-`["peer", "record"]` before). The share node
+The Windows implementation answers `["peer", "record", "projects", "wait",
+"filters", "shelf"]` plus `"capture"` while allowed (2026-12; `["peer",
+"record", "projects"]` in 2026-11, `["peer", "record"]` before). The headless
+node and `--serve` have no screen or shelf: `["peer", "record", "projects",
+"wait", "filters"]`. The share node
 answers `["share", "annotate"]` — comment writes shipped first; the
 annotation-layer route is still designed-only and answers 404 until it lands,
 which additive-tolerant clients must handle anyway.
@@ -126,7 +133,15 @@ which additive-tolerant clients must handle anyway.
 ```
 GET  /ping          {app, version, proto, machine, captures[, capabilities]}
 GET  /recent?n=     newest captures, metadata only (n clamped 1–1000)
+     &since=<id>    (capability "wait") only rows with id > since
+     &wait=<s>      …and if there are none yet, hold the request up to s
+                    seconds (≤ 60) until one lands; [] on timeout
 GET  /search?q=     full-text over OCR text, same quoting rules everywhere
+     &app= &window= (capability "filters") case-insensitive substrings of
+                    the process name / window title at capture time
+     &since= &until= ISO 8601 instants, inclusive (clients resolve "2h" or
+                    "yesterday" on their own clock first)
+     &n=            max results (1–200, default 200)
 GET  /meta/{id}     one capture, including ocr_text + ocr_engine_version
 GET  /thumb/{id}    pre-scaled JPEG (448px wide) for grid tiles
 GET  /file/{id}     the original PNG/MP4
@@ -134,6 +149,13 @@ GET  /file/{id}     the original PNG/MP4
                     ?alt=thumb  a recording's extracted preview frame
 POST /ingest        multipart/form-data: "meta" JSON + "file" bytes
                     (+ optional "gif" / "thumb" parts for recordings)
+POST /capture       (capability "capture") {mode, window?} → shot metadata.
+                    mode "screen" | "last" | "window" (window = title or
+                    app substring). 403 switch off · 400 bad mode (region
+                    and timer are never remote) · 409 busy · 422 no such
+                    window or no stored region for "last" (the error says
+                    which, and lists open windows) · 404 where there
+                    is no desk (node, --serve, older versions)
 POST /pair          {pin, machine} → {token, machine}
 GET  /projects      [{name, captures}] — projects that live on this machine
                     (capability "projects"; older peers 404 → treat as none)
@@ -162,7 +184,12 @@ includes it.
 
 `taken_at` is ISO 8601 round-trip (`o`) with offset. `kind` is `"image"` or
 `"video"`. `origin` is `""` for captures taken on the serving machine, else
-the name of the machine it came from.
+the name of the machine it came from — or `"agent@MACHINE"` for an image an
+agent handed to the user (MCP `show_on_shelf`), which waiters and "latest
+capture" logic should not treat as a capture. Peers with `filters` add
+`window_title` and `process_name` (what was in front at capture time; omitted
+when unknown). These stay within your own machines: share listings never
+carry them.
 
 ### The versioned OCR sidecar
 
@@ -203,6 +230,13 @@ note and window context into the project's sidecar; an unknown project name
 leaves the capture in the archive only. Re-sending the same capture with a
 `note` updates the note. Share pushes never set these fields (window context
 is personal; it stays within your own machines).
+
+**Agent hand-off** (capability `shelf`, optional, ignored by older receivers):
+`show: true` asks the receiver to put the file on its shelf and clipboard as
+well as archiving it, labelled with `note`; `origin` is `"agent@<sender>"`.
+Shown even when the ingest deduplicated — handing the same image over twice is
+still a request to see it. A receiver without a shelf (node, `--serve`) just
+archives it, so senders check the capability first.
 
 ### Pairing
 

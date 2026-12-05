@@ -55,7 +55,7 @@ public partial class ShelfWindow : Window
         Top = wa.Bottom - Height - EdgeGap;
     }
 
-    public void Push(Shot shot)
+    public void Push(Shot shot, TimeSpan? linger = null)
     {
         // Oldest goes first once the shelf is full — the newest capture is
         // almost always the one being reached for.
@@ -67,7 +67,7 @@ public partial class ShelfWindow : Window
         var retire = Math.Max(0, active.Count - capacity + 1);
         foreach (var victim in active.Take(retire)) victim.Leave();
 
-        var card = new ShotCard(shot, Linger, Remove, _clipboard, SharePush);
+        var card = new ShotCard(shot, linger ?? Linger, Remove, _clipboard, SharePush);
         Cards.Children.Add(card); // newest sits closest to the corner
 
         Anchor();
@@ -83,6 +83,14 @@ public partial class ShelfWindow : Window
         card.NoteEditing -= OnNoteEditing;
         card.NoteEditing += OnNoteEditing;
         card.ShowProject(label, onNote);
+    }
+
+    /// <summary>Labels an agent's hand-off (show_on_shelf): which machine's
+    /// agent sent it, and its note. No-op when the card already left.</summary>
+    public void MarkFromAgent(long shotId, string machine, string? note)
+    {
+        var card = Cards.Children.OfType<ShotCard>().LastOrDefault(c => c.Shot.Id == shotId && !c.IsLeaving);
+        card?.ShowAgent(machine, note);
     }
 
     /// <summary>The one time the shelf may take focus: while a note is being

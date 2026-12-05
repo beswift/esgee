@@ -23,7 +23,10 @@ More verbs (2026-11, see docs/INTEGRATIONS.md):
 ```
 esgee --latest [n] [--from any|local|MACHINE]  # newest across ALL the user's machines, as local paths
 esgee --capture screen|last|region --wait      # take a capture now; prints "ok <id> <path>"
-esgee --mcp                                    # stdio MCP server (latest/search/get/take_screenshot/projects)
+esgee --capture window "<title or app>" --wait # one window, even behind others (no overlay)
+esgee --mcp                                    # stdio MCP server: latest/search (text, app, window, time)/get,
+                                               # wait_for_capture, take_screenshot (screen|window|last|region,
+                                               # any machine), show_on_shelf, projects
 esgee --projects                               # projects; captures land in <folder>/.esgee/captures + inbox.jsonl
 ```
 
