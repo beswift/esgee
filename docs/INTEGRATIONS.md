@@ -58,9 +58,13 @@ Images are sized for vision models: a capture that fits (≤ 1568 px long edge,
 and sent as JPEG (ultrawide grabs land around 200 KB). Remote captures are
 pulled into the local peer cache so every path an agent sees is a real file.
 
-### Connect my agents (one click per machine)
+### Connect my agents (on by default)
 
-Tray → **Connect my agents (Claude Code + Codex)**. Under it the tray shows
+Tray → **Connect my agents (Claude Code + Codex)**. Installed copies turn it on
+by themselves once, on the first start of a version that has it — machines
+nobody can reach to click anything get connected with the update — and say so
+in one notification (only if it changed something). From then on the toggle
+is yours: off sticks, through every update. Under it the tray shows
 *✓ connected: Claude Code, Codex* (or the first problem; hover for detail).
 What the toggle does, each piece idempotent and touching only its own slot:
 
@@ -177,8 +181,9 @@ updates the far sidecar.
   pushes never carry them.
 - The Claude Code hook writes only `.claude/settings.local.json` (Claude Code's
   uncommitted per-user file) and adds it to `.git/info/exclude`.
-- "Connect my agents" is off by default — it edits other apps' config files.
-  It writes only esgee's own entries (the `esgee` MCP server, the
+- "Connect my agents" edits other apps' config files, and is on by default
+  for installed copies (dev builds and `ESGEE_INSTANCE` test residents never
+  take the default). It writes only esgee's own entries (the `esgee` MCP server, the
   `[mcp_servers.esgee]` table, `skills/esgee/`), and backs up config.toml
   before every write.
 

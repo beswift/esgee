@@ -22,11 +22,11 @@ text that was on screen**.
 - **Capture from anywhere** — hot corner (works over full-screen Remote
   Desktop), right-click menu, Start-menu actions, a mouse button, the
   archive's **+**, or `esgee --capture region`.
-- **Agents see your screenshots** — one tray click (**Connect my agents**)
-  gives Claude Code and Codex an MCP server (latest capture from *any* of
-  your machines, screen-text search, take a screenshot) and a skill that
-  tells them to use it instead of asking you to paste; esgee re-checks it at
-  every start. Plus **projects** that file captures straight into a repo and
+- **Agents see your screenshots** — **Connect my agents** (on by default for
+  installed copies; tray toggle) gives Claude Code and Codex an MCP server
+  (latest capture from *any* of your machines, screen-text search, take a
+  screenshot) and a skill that tells them to use it instead of asking you to
+  paste; esgee re-checks it at every start. Plus **projects** that file captures straight into a repo and
   announce them to Claude on your next message.
   [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md)
 

@@ -34,8 +34,12 @@ ContainerShadows.Heal this work leans on).
 
 ## Decisions
 
-- Toggle is **off by default** (it edits other apps' configs); one click per
-  machine, then self-repairing. A default-on rollout is Ben's call.
+- Toggle was first shipped off by default; Ben then asked for **default-on
+  for installed copies**: a one-time default guarded by `AgentsConfigured`
+  (same pattern as AutostartConfigured / ShellMenuConfigured), skipped for
+  dev builds and ESGEE_INSTANCE test residents; any use of the toggle sets
+  the guard so "off" sticks. The first defaulted run shows one notification,
+  only if it changed something.
 - Existing registrations that launch the same exe count as connected even
   with the old `--mcp` spelling — alphalfa's hand-made configs are not churned.
 - App registration uses `claude mcp add … esgee "<exe>" mcp` (no `--`);
@@ -92,6 +96,12 @@ ContainerShadows.Heal this work leans on).
   (no `command channel: agents` line) — PASS. Real `~/.codex/config.toml`
   (mtime 2026-11-28), `~/.claude.json` esgee entry and `~/.claude/skills`
   unchanged — PASS.
+- Default-on follow-up: `dotnet build` both — PASS (0 warnings in the app).
+  Test resident (dev build, settings without Agents* keys) — PASS: no default
+  applied (dev builds aren't managed installs); `--agents connect` through its
+  pipe wrote `AgentsConnected: true` + `AgentsConfigured: true`.
+- Not run: the installed-copy default itself (needs a Velopack-managed
+  install; the block mirrors the AutostartConfigured default).
 - Not run: the tray click itself and the balloon (would need driving Ben's
   desktop; the click handler is one line into the same SetAgentsConnected the
   pipe test exercised). Symlinked config.toml edit-through (symlink creation
@@ -100,8 +110,13 @@ ContainerShadows.Heal this work leans on).
 
 ## Out of scope / noticed
 
-- ~50 `current\esgee.exe` processes on alphalfa, many from 11/28–12/01:
-  MCP servers from Claude sessions. Possibly orphans whose stdin never
-  closed — worth a look.
+- ~46 `esgee.exe mcp` processes on alphalfa (11/28 onward), checked at Ben's
+  request (machine pinned near 100% CPU). Not orphans: every one has a live
+  `claude.exe` parent (76 claude processes, ~20 GB). ~25 CPU-seconds each over
+  a week, ~0% in a 5 s sample, ~50 MB each. Left running — killing them only
+  breaks esgee in those sessions. The CPU was 74 python processes (~69% of 32
+  cores; modelBenchmark `magnolia_dr_holdout_compare.py grade` alone ~4-5
+  cores, plus other sessions' unittest/pytest runs and GPU job workers) and
+  Civ VII (~13%).
 - SixLabors.ImageSharp 3.1.12 has known advisories (pre-existing; the node
   now also decodes captures for agents) — bump it.

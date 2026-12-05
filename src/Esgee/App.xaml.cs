@@ -278,17 +278,33 @@ public partial class App : Application
             }
         }
 
-        // "Connect my agents" is a promise kept at every start: whatever an
-        // update, a reinstall, or another tool knocked out is put back quietly.
-        // A healthy setup costs three file reads; the claude CLI only runs to
-        // repair. Delayed so it never competes with startup. Safe in a test
-        // instance too: AgentLink.Target names the real install whenever one
-        // exists, so a throwaway install can never become what agents launch.
+        // "Connect my agents": on by default for managed installs, once — the
+        // machines nobody can reach to click anything (HQ, SwiftHub) get it
+        // with the update. The tray toggle owns it afterward, so off sticks.
+        // Test instances never take the default; they can opt in via settings.
+        var agentsDefaulted = false;
+        if (_update.IsInstalled && string.IsNullOrEmpty(instance) && !_settings.AgentsConfigured)
+        {
+            _settings.AgentsConnected = true;
+            _settings.AgentsConfigured = true;
+            _settings.Save();
+            agentsDefaulted = true;
+            Log.Info("agents: Connect my agents on by default for this install (the tray toggle owns it from now on)");
+        }
+
+        // A promise kept at every start: whatever an update, a reinstall, or
+        // another tool knocked out is put back quietly. A healthy setup costs
+        // three file reads; the claude CLI only runs to repair. Delayed so it
+        // never competes with startup. Safe in a test instance too:
+        // AgentLink.Target names the real install whenever one exists, so a
+        // throwaway install can never become what agents launch. The first
+        // defaulted run says what it did (once), if it did anything.
         if (_settings.AgentsConnected)
             _ = Task.Run(async () =>
             {
                 await Task.Delay(TimeSpan.FromSeconds(20));
-                await RunAgentSetup(connect: true, announce: false);
+                await RunAgentSetup(connect: true,
+                    announce: agentsDefaulted ? Announce.IfChanged : Announce.Never);
             });
 
         _update.StartBackgroundChecks(quietForRestart: () =>
@@ -740,11 +756,14 @@ public partial class App : Application
         catch (Exception ex) { Log.Warn($"copy agent setup failed: {ex.Message}"); }
     }
 
+    private enum Announce { Never, Always, IfChanged }
+
     /// <summary>Connect (or disconnect) Claude Code + Codex on a pool thread —
-    /// it may spawn the claude CLI — then update the tray line. With
-    /// <paramref name="announce"/> (a click), a notification says how it went;
-    /// the startup repair is silent: the log and the tray line carry it.</summary>
-    private Task<IReadOnlyList<Agents.AgentReport>> RunAgentSetup(bool connect, bool announce)
+    /// it may spawn the claude CLI — then update the tray line. A click
+    /// announces how it went (Always); the startup repair is silent (Never) —
+    /// the log and the tray line carry it — except the install's first,
+    /// defaulted run, which says once what it did, if it did anything.</summary>
+    private Task<IReadOnlyList<Agents.AgentReport>> RunAgentSetup(bool connect, Announce announce)
     {
         var target = AgentLink.Target();
         Dispatcher.BeginInvoke(() => { _agentsBusy = true; UpdateAgentsStatus(); });
@@ -761,7 +780,7 @@ public partial class App : Application
                 reports = [new(Agents.AgentSetup.ClaudeCode, Agents.AgentState.Failed, ex.Message)];
             }
             foreach (var r in reports) Log.Info($"agents: {r}");
-            if (!announce && reports.All(r => r.Ok && !r.Changed)) Log.Info("agents: all connected, nothing to repair");
+            if (connect && reports.All(r => r.Ok && !r.Changed)) Log.Info("agents: all connected, nothing to repair");
 
             Dispatcher.BeginInvoke(() =>
             {
@@ -769,19 +788,21 @@ public partial class App : Application
                 _agentReports = reports;
                 _agentsCheckedAt = DateTime.UtcNow;
                 UpdateAgentsStatus();
-                Log.Info($"agents: tray shows \"{_agentsStatus?.Text.Trim()}\"");
-                if (!announce) return;
+                Log.Info($"agents: tray shows \"{_agentsStatus?.Text?.Trim()}\"");
+                if (announce == Announce.Never) return;
+                if (announce == Announce.IfChanged && !reports.Any(r => r.Changed)) return;
                 var failed = reports.Where(r => !r.Ok && r.State != Agents.AgentState.Off).ToList();
                 if (connect)
                 {
                     var on = reports.Where(r => r.State == Agents.AgentState.Connected && r.Agent != Agents.AgentSetup.Skill)
                         .Select(r => r.Agent).ToList();
+                    var offHint = announce == Announce.IfChanged ? " Tray: Connect my agents turns it off." : "";
                     _tray.ShowBalloonTip(8000,
                         failed.Count > 0 ? $"esgee couldn't connect {failed[0].Agent}"
                             : on.Count > 0 ? $"{string.Join(" and ", on)} can use esgee"
                             : "No Claude Code or Codex found",
                         Truncate(failed.Count > 0 ? failed[0].Detail
-                            : on.Count > 0 ? "New sessions get your latest captures from every machine, screen-text search, and screenshots on request."
+                            : on.Count > 0 ? "New sessions get your latest captures from every machine, screen-text search, and screenshots on request." + offHint
                             : "Install either one, then turn this on again (esgee also re-checks at every start).", 255),
                         failed.Count > 0 ? Forms.ToolTipIcon.Warning : Forms.ToolTipIcon.Info);
                 }
@@ -803,9 +824,10 @@ public partial class App : Application
     private Task<IReadOnlyList<Agents.AgentReport>> SetAgentsConnected(bool on)
     {
         _settings.AgentsConnected = on;
+        _settings.AgentsConfigured = true; // the user's choice now; no default ever overrides it
         _settings.Save();
         Log.Info($"agents: toggle {(on ? "on" : "off")}");
-        return RunAgentSetup(connect: on, announce: true);
+        return RunAgentSetup(connect: on, Announce.Always);
     }
 
     /// <summary>The status line under the toggle; refreshes itself in the
