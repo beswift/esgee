@@ -20,7 +20,7 @@ one thread parked on a named pipe and a ~12 Hz cursor poll (hot corner).
 | **Start actions** | Start → type "capture region" ↵ (also: screen, last, timed, record) | — |
 | **Mouse button** | Logi Options+ → button → *Open application* → `esgee Capture region` from Start (or `esgee.exe --capture region`) | **Yes** (launches a program, no keystrokes) |
 | **Archive +** | The + next to search, or **Ctrl+N** in the archive | — |
-| **Command line** | `esgee --capture region\|screen\|last\|timer [--wait]`, `esgee --record` | — |
+| **Command line** | `esgee --capture region\|screen\|last\|timer [--wait]`, `esgee --capture window "<title or app>"`, `esgee --record` | — |
 | **Agents** | MCP `take_screenshot` (below) | — |
 
 The right-click menu and Start actions are on by default for installed
@@ -45,13 +45,76 @@ until an agent asks for something. Tools:
 
 | Tool | What it does |
 |---|---|
-| `latest_captures` | Newest captures **from any of your machines** (count, machine), with images |
-| `search_captures` | OCR full-text search across every machine |
+| `latest_captures` | Newest captures **from any of your machines** (count, machine), with images and the window/app each was taken over |
+| `wait_for_capture` | **Blocks until the user's next capture** (any machine, or one) and returns it — the agent asks "grab the bug" and gets the image in the same turn |
+| `search_captures` | Search every machine by any mix of screen text (OCR), `app`, `window` title, `since`/`until` |
 | `get_capture` | One capture by ref (`MACHINE:ID`): image + local path + screen text |
 | `get_screen_text` | Just the OCR text (cheap, no image) |
 | `list_machines` | Reachable machines and capture counts |
-| `take_screenshot` | Capture this machine now (`screen`, `last`, or `region` = ask the user to drag) |
+| `take_screenshot` | Capture now: `screen`, `window` (one app window by title/app, even behind others), `last`, or `region` (ask the user to drag); `machine` = another machine's screen, if it allows agent capture |
+| `show_on_shelf` | **Hand an image to the user**: a shelf card, already on their clipboard, saved in the archive — here or on another machine |
 | `list_projects` / `project_captures` | Projects, and what's new in one (defaults to the project containing the agent's working directory) |
+
+### Two-way: asking for a capture, and handing one back
+
+Built 2026-12-05 (Ben: "a lot more direct access to both using it and pulling
+from it"). Before this, an agent could read captures but not ask for one
+mid-turn, capture a particular window or another machine, filter by app or
+time, or give anything back.
+
+- **`wait_for_capture(timeout_s, machine?, since?)`** — the in-turn version
+  of "take a screenshot and paste it to me". The agent says what it needs and
+  calls this instead of ending its turn; the image comes back the moment it
+  lands. Locally it polls the archive's `MAX(id)` four times a second (the
+  resident is a different process, so there's no event to subscribe to); each
+  peer gets a long-poll (`GET /recent?since=<id>&wait=25`) that the peer holds
+  open until a row lands, so a capture on another machine is heard in ~200 ms
+  with nothing on the wire while idle. Peers older than this get a 2 s poll.
+  Agent hand-offs never count as captures, and neither do old captures a sync
+  backlog delivers mid-wait (a capture must be taken after the wait began,
+  ±60 s for clock drift). `since: "1m"` also accepts one the user beat the
+  agent to. It sends MCP progress notifications every 10 s when the client
+  asks for them, and stops at once on `notifications/cancelled` or stdin EOF.
+- **`take_screenshot` `mode: "window"`** — `window` is a title or app-name
+  substring (`"Chrome"`, `"powershell.exe"`, `"esgee window probe"`);
+  exact app name beats exact title beats substrings, then front-most wins.
+  `PrintWindow(PW_RENDERFULLCONTENT)` has DWM render the window's own
+  surface: no overlay, no focus change, works while the window is covered,
+  cropped to the visible frame (no invisible resize borders). Minimized
+  windows are refused (restoring one would move the user's windows), as are
+  windows that render as one flat color (DRM'd video) — the agent is told to
+  capture the screen instead. A miss lists the open windows so the agent can
+  retry; that list goes to the agent, never into esgee.log. Not
+  Windows.Graphics.Capture: it draws a yellow border unless the app holds a
+  capability an unpackaged app can't declare.
+- **`take_screenshot` `machine: "HQ"`** — runs the capture on another
+  machine (`POST /capture`). Off unless that machine's user turned on
+  **tray → Peers → Let agents capture this screen**
+  (`AgentRemoteCapture` in settings.json): the peer token grants *reading*;
+  this is the one switch that lets it *act* on a machine. Only `screen`,
+  `window`, and `last` run remotely — never anything that would open an
+  overlay and wait for a person who may not be at that screen (a remote
+  `last` with no stored region is refused, not turned into an overlay).
+  `list_machines` shows which machines allow it.
+- **`search_captures` filters** — `app` (process name, `.exe` optional),
+  `window` (title substring), `since`/`until` (ISO 8601, `today`,
+  `yesterday`, or `30m`/`2h`/`3d` back from now), all optional and
+  combinable with the text query. Peers apply them server-side (capability
+  `filters`); an older peer gets the text alone, its answer is trimmed to the
+  time range here, and it's skipped — and named in the reply — when app or
+  window is asked for. Listings now carry each capture's window and app.
+- **`show_on_shelf(path, note?, machine?)`** — the agent capture source.
+  The image (PNG, or anything WIC decodes — JPEG, GIF's first frame, BMP,
+  TIFF, WebP — re-encoded to PNG) enters the normal pipeline: **save** (the MCP
+  process writes it into the archive with origin `agent@MACHINE`, then tells
+  the resident `show <id>` over the command pipe) → **shelf** (a card with a
+  ✦ note badge that lingers 45 s, since the user didn't trigger it) →
+  **clipboard** → **index** (OCR, sync). On another machine it's the ordinary
+  `/ingest` with `show: true` (capability `shelf`), and that machine's
+  resident runs the same shelf → clipboard → index steps. Agent hand-offs are
+  never filed into the active project — the project hook would announce the
+  agent's own output back to it. Non-image files are refused with a hint to
+  tell the user the path instead.
 
 Images are sized for vision models: a capture that fits (≤ 1568 px long edge,
 ≤ 2 MB) is sent as the original PNG; bigger ones are decoded straight to 1568 px
@@ -118,6 +181,10 @@ updates the far sidecar.
 | Claude Code hook | ~190 ms per prompt (one indexed query); silent outside projects |
 | MCP server | Separate process owned by the agent; peer discovery cached 60 s |
 | Hot corner | Cursor poll every 80 ms on the dispatcher; strip built once, reused |
+| `take_screenshot` window | ~120 ms resident-side (find + PrintWindow + crop), ~190 ms MCP round trip; on another machine ~380 ms |
+| `wait_for_capture` | Local: one `MAX(id)` seek every 250 ms in the agent's MCP process. Remote: one held HTTP request per peer, re-armed every 25 s; capture heard ~200 ms after it's saved |
+| Peer `/recent?wait=` | Server polls `MAX(id)` every 250 ms per waiting request, ≤ 60 s each |
+| Search filters | Indexed: a coarse `taken_at` string range (±14 h for offsets) prunes, then an exact `julianday()` check |
 
 ## Security notes
 
@@ -126,6 +193,21 @@ updates the far sidecar.
 - `take_screenshot` lets an agent capture your screen. MCP clients ask before
   running a tool unless you allow it; the capture also lands on your shelf, so
   it never happens invisibly.
+- `take_screenshot` `window` captures a window the user may not be looking
+  at — but it still lands on their shelf and in their archive, labelled with
+  the window and app it came from.
+- **Remote capture is opt-in per machine** (tray → Peers → *Let agents
+  capture this screen*, off by default). The peer token alone can read
+  archives and push captures, never trigger one; `/capture` answers 403 with
+  the switch off and doesn't exist at all on the node or `--serve`. Remote
+  requests can't open an overlay. Every remote capture is logged
+  (`peers: /capture … from <ip>`) and lands on that machine's shelf.
+- `show_on_shelf` puts an image on the user's clipboard (that's the point: drag
+  or paste). Peers can do it too, over the same token-gated `/ingest` that
+  already lets them push captures.
+- Peer listings now include each capture's window title and app (capability
+  `filters`). They go only to token holders — your own machines; share
+  listings use their own DTO and never carry them.
 - Project routing rides the peer token like everything else in the mesh. The
   window title and app name travel only to your own machines' projects — share
   pushes never carry them.
@@ -151,5 +233,10 @@ updates the far sidecar.
   with every capture.
 - **Unified**: screen-to-PACS (a capture wrapped as a DICOM secondary capture
   into a study) once the API is known.
+- **Non-image hand-offs** (`show_on_shelf` with a PDF, a log, a zip): needs a
+  third `kind` across store, shelf, archive, peers, and the Mac app, which may
+  reject an unknown kind. Images only for now.
+- **Mac app** parity for wait/filters/shelf/capture (all capability-gated, so
+  today's Mac app is simply skipped or polled the old way).
 - **Mac app** parity for the command channel, MCP, and projects (the wire
   additions are optional, so the current Mac app is unaffected).

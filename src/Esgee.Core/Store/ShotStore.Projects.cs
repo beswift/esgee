@@ -51,8 +51,10 @@ public sealed partial class ShotStore
                 PRIMARY KEY (project_id, consumer)
             )
             """);
-        // What was in front of the user at capture time. Feeds sidecars and,
-        // later, auto-routing. Local only: never sent to peers or shares.
+        // What was in front of the user at capture time. Feeds sidecars, the
+        // app/window search filters and, later, auto-routing. Travels only
+        // within your own machines (peer listings, project pushes) — never
+        // to shares.
         TryExec("""
             CREATE TABLE IF NOT EXISTS shot_context (
                 shot_id      INTEGER PRIMARY KEY,
