@@ -22,6 +22,11 @@ namespace Esgee.Capture;
 /// Win32 reads per tick) rather than a WH_MOUSE_LL hook: it can't stall input
 /// and doesn't look like a hook to antivirus. Hover never acts — the dwell
 /// filters a cursor merely passing through, and the strip needs a click.
+///
+/// Armed only when it's needed (Mode "remote", the default): a remote-desktop
+/// or streaming client in front, or this session itself remote. Everywhere
+/// else the bottom-right corner is the clock and Show Desktop, and the strip
+/// just got in the way — alphalfa, Nov 2026: shown 13 times, used 0.
 /// </remarks>
 public sealed class HotCorner : IDisposable
 {
@@ -45,6 +50,29 @@ public sealed class HotCorner : IDisposable
     private Window? _strip;
 
     public TimeSpan Dwell { get; set; } = TimeSpan.FromMilliseconds(300);
+
+    /// <summary>"remote" (armed only for remote/streaming clients) or "always".</summary>
+    public string Mode { get; set; } = "remote";
+
+    /// <summary>Process names beyond <see cref="RemoteClients"/> that arm it.</summary>
+    public string[] ExtraApps { get; set; } = [];
+
+    /// <summary>Clients that own the keyboard while in front (process names,
+    /// no .exe): Remote Desktop (classic + the Windows App / AVD client),
+    /// Hyper-V, Moonlight, Parsec, and the common remote-control tools.</summary>
+    public static readonly string[] RemoteClients =
+    [
+        "mstsc", "msrdc", "Windows365", "vmconnect",
+        "Moonlight", "parsecd", "RustDesk", "AnyDesk", "TeamViewer",
+        "vncviewer", "tvnviewer", "vmware-view", "wfica32", "CDViewer",
+    ];
+
+    // Foreground → arming verdict, cached per window handle so the process
+    // lookup runs once per foreground change, and only while the cursor is
+    // in the corner.
+    private IntPtr _armHwnd;
+    private string? _armReason;
+    private bool _ignoredLogged;
 
     /// <param name="run">Runs an action by HotkeyManager name (region, screen, last, timer, record).</param>
     /// <param name="chordFor">The chord bound to an action, for tooltips.</param>
@@ -72,7 +100,7 @@ public sealed class HotCorner : IDisposable
         {
             _timer.IsEnabled = value;
             if (!value) HideStrip();
-            Log.Info($"hot corner: {(value ? "on (bottom-right)" : "off")}");
+            Log.Info($"hot corner: {(value ? $"on (bottom-right, {Mode} mode)" : "off")}");
         }
     }
 
@@ -95,6 +123,7 @@ public sealed class HotCorner : IDisposable
         if (!inCorner)
         {
             _inCornerSince = null;
+            _ignoredLogged = false;
             var near = screen.Right - pos.X < NearPx && screen.Bottom - pos.Y < NearPx;
             SetPace(near ? FastPoll : SlowPoll);
             return;
@@ -104,9 +133,39 @@ public sealed class HotCorner : IDisposable
         if (now - _inCornerSince >= Dwell)
         {
             _inCornerSince = null;
+            if (ArmedBy() is not { } reason)
+            {
+                // One line per visit, so /health can show how often the
+                // filter spared the user a strip they didn't want.
+                if (!_ignoredLogged)
+                {
+                    var (_, pid) = WindowProbe.Foreground();
+                    Log.Info($"hot corner: dwell ignored (not armed; foreground {WindowProbe.ProcessName(pid) ?? "none"})");
+                    _ignoredLogged = true;
+                }
+                return;
+            }
             _lastInside = now;
-            ShowStrip();
+            ShowStrip(reason);
         }
+    }
+
+    /// <summary>Why the corner is armed right now ("always", "remote
+    /// session", or the remote client in front), or null when it isn't.</summary>
+    public string? ArmedBy()
+    {
+        if (Mode == "always") return "always";
+        if (WindowProbe.RemoteSession) return "remote session";
+
+        var (hwnd, pid) = WindowProbe.Foreground();
+        if (hwnd == _armHwnd && hwnd != IntPtr.Zero) return _armReason;
+        _armHwnd = hwnd;
+        var name = WindowProbe.ProcessName(pid);
+        _armReason = name is not null &&
+                     (RemoteClients.Contains(name, StringComparer.OrdinalIgnoreCase) ||
+                      ExtraApps.Contains(name, StringComparer.OrdinalIgnoreCase))
+            ? name : null;
+        return _armReason;
     }
 
     private bool OverStrip(System.Drawing.Point pos)
@@ -117,7 +176,7 @@ public sealed class HotCorner : IDisposable
                pos.X >= r.Left - 8 && pos.X <= r.Right + 8 && pos.Y >= r.Top - 8 && pos.Y <= r.Bottom + 8;
     }
 
-    private void ShowStrip()
+    private void ShowStrip(string armedBy)
     {
         _strip ??= BuildStrip();
         var wa = SystemParameters.WorkArea; // DIPs, same anchor as the shelf
@@ -131,7 +190,7 @@ public sealed class HotCorner : IDisposable
         _strip.Topmost = true;
         _strip.BeginAnimation(UIElement.OpacityProperty,
             new DoubleAnimation(1, TimeSpan.FromMilliseconds(120)));
-        Log.Info("hot corner: strip shown");
+        Log.Info($"hot corner: strip shown (armed: {armedBy})");
     }
 
     private void HideStrip()

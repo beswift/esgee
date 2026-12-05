@@ -19,6 +19,11 @@ public sealed class CapturedImage : IDisposable
     public int Height { get; }
     public DateTimeOffset TakenAt { get; }
 
+    /// <summary>What produced it, when the source knows ("clipboard
+    /// (SnippingTool)"). esgee's own capture paths leave it null; the
+    /// pipeline pairs those with the trigger that started them.</summary>
+    public string? Trigger { get; set; }
+
     private CapturedImage(byte[]? png, Bitmap? bitmap, int w, int h, DateTimeOffset takenAt)
         => (_png, _bitmap, Width, Height, TakenAt) = (png, bitmap, w, h, takenAt);
 

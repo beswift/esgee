@@ -305,6 +305,45 @@ even when stdin is redirected — read `Console.OpenStandardInput()` instead
 test instance can briefly own the foreground through its message-only hotkey
 window, so window-context tests need a real app in front.
 
+### Diagnosing "random captures" and dead drags (2026-12)
+
+esgee has no telemetry by design, so these are diagnosed from the machine's
+own log, on request: `esgee --doctor` locally, or `esgee --doctor --from
+any|MACHINE` over the peer API (`GET /health`, PROTOCOL.md) for HQ and
+SwiftHub, whose logs are otherwise unreachable from alphalfa.
+
+- **Every capture logs one trigger line:**
+  `capture: region via hotkey Ctrl+Shift+S; foreground Code "App.xaml.cs - esgee"`.
+  Triggers: `hotkey <chord>`, `tray`, `hot corner`, `archive window`,
+  `command (cli|menu|start|mcp)`, `clipboard (<owner process>)` for images
+  another tool put on the clipboard. A request that arrives mid-capture logs
+  `… ignored (busy)`. The trigger is also stored in `shot_context.trigger`.
+  Before this, 207 of alphalfa's 609 region captures logged no trigger at all
+  (the tray item and the command channel called the controller directly).
+- **The overlay logs how it was answered:** `overlay: committed by drag |
+  click on window <process> | Enter (full frame)` or `cancelled by Esc |
+  right-click | click on nothing`, with milliseconds since it appeared. A
+  click turns the window under the cursor into a capture, so an overlay
+  nobody asked for becomes a capture on the next click — the log now shows
+  that as a trigger followed by a sub-second `click on window` commit.
+- **The "foreground" part answers the Ctrl+Shift+S question.** Ctrl+Shift+S is
+  registered globally as the always-alive backup region chord, which steals
+  Save As from VS Code, Office and most editors. If `--doctor` shows
+  `region via hotkey Ctrl+Shift+S` with `in front: Code` / `WINWORD` and
+  sub-second `cancelled by Esc`, that's the culprit. The default is unchanged
+  pending Ben's call.
+- **Every drag logs its outcome:** `drag: shelf shot 851 -> None after 12 ms
+  (prepare 3 ms); drop on WindowsTerminal "Administrator: …" (…) at x,y
+  [target elevated]`. Things to look for: `None` in under 150 ms ("the OLE
+  drag never really ran" — button already up, or OLE refused to start), drops
+  onto elevated windows (UIPI blocks normal → elevated drops silently; WARN),
+  and `not-started` (released while the payload was still being prepared).
+- **Hot corner** shows log `strip shown (armed: mstsc)` and `dwell ignored (not
+  armed; foreground …)`, so whether the remote-only arming is too strict or
+  too loose is a count away.
+- **Test instances must set `ESGEE_LOG`**, or their captures land in the real
+  log and the counts above stop being Ben's (AGENTS.md).
+
 ## Known gaps
 
 - Shelf/overlay anchor to the primary display work area; multi-monitor

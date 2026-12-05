@@ -28,6 +28,11 @@ public partial class App : Application
     private CommandChannel.Server? _commands;
     private HotCorner? _hotCorner;
     private Interop.WindowContext.Snapshot _pendingContext;
+    // Who started the capture in flight (paired with the saved shot in
+    // OnCaptured), and who started the recording that's running.
+    private string? _pendingTrigger;
+    private DateTime _pendingTriggerAt;
+    private string? _recordTrigger;
     private Mesh? _mesh;
     private CaptureController? _capture;
     private RecordController? _record;
@@ -92,6 +97,7 @@ public partial class App : Application
             }
             else
             {
+                _peerServer.HostKind = "serve";
                 Log.Info($"serve mode: archive {_store.Root} on {_peerServer.BoundAddress}; " +
                          "kill the process to stop");
             }
@@ -196,12 +202,15 @@ public partial class App : Application
             (_settings.TimerHotkey, "timer", false),
             (_settings.RecordHotkey, "record", false),
         ]);
-        _hotkey.Pressed += RunAction;
+        _hotkey.Pressed += (action, chord) => RunAction(action, $"hotkey {chord}");
 
-        // Same verbs, triggered by the mouse: works when Remote Desktop has the keyboard.
-        _hotCorner = new HotCorner(RunAction, a => _hotkey?.ChordFor(a))
+        // Same verbs, triggered by the mouse: works when Remote Desktop has the
+        // keyboard — and, by default, armed only then (HotCornerMode).
+        _hotCorner = new HotCorner(a => RunAction(a, "hot corner"), a => _hotkey?.ChordFor(a))
         {
             Dwell = TimeSpan.FromMilliseconds(Math.Clamp(_settings.HotCornerDwellMs, 100, 3000)),
+            Mode = _settings.HotCornerMode,
+            ExtraApps = _settings.HotCornerApps,
         };
         _hotCorner.Enabled = _settings.HotCornerEnabled;
 
@@ -237,9 +246,10 @@ public partial class App : Application
                 _settings.ShellMenuConfigured = true;
                 _settings.Save();
             }
-            else if (ShellMenu.IsEnabled &&
-                     !string.Equals(ShellMenu.RegisteredExe, exe, StringComparison.OrdinalIgnoreCase))
+            else if (ShellMenu.IsEnabled && ShellMenu.NeedsRefresh(exe))
             {
+                // Another exe, or entries from before they named themselves
+                // ("--via menu"), which would log as plain "command (cli)".
                 ShellMenu.Set(true, exe);
             }
         }
@@ -308,9 +318,29 @@ public partial class App : Application
 
         var server = await _serverTask;
         if (server is null) _serverTask = null; // allow retry
-        else _peerServer ??= server;
+        else
+        {
+            server.HostKind = "app";
+            server.AppHealth = CollectAppHealthAsync;
+            _peerServer ??= server;
+        }
         return _peerServer;
     }
+
+    /// <summary>/health's resident-only half, read on the UI thread (the
+    /// hotkey and hot-corner objects live there). PeerServer gives this three
+    /// seconds; a dispatcher that can't answer in that time is reported as
+    /// such — a wedged UI thread explains both dead hotkeys and dead drags.</summary>
+    private Task<Diagnostics.AppHealth?> CollectAppHealthAsync()
+        => Dispatcher.InvokeAsync(() => (Diagnostics.AppHealth?)new Diagnostics.AppHealth(
+            _hotkey?.Statuses ?? [],
+            _settings.HotCornerEnabled,
+            _settings.HotCornerMode,
+            _hotCorner?.ArmedBy(),
+            Interop.WindowProbe.SelfElevated,
+            Interop.WindowProbe.RemoteSession,
+            _shelf.CardCount,
+            _capture?.Busy == true)).Task;
 
     /// <summary>Tears the peer server down (pairing window included). The token
     /// always survives a disable so re-enabling doesn't force a re-pair.</summary>
@@ -342,7 +372,17 @@ public partial class App : Application
         // (Win+Shift+S, other tools) use whatever is in front as they land.
         var context = toClipboard && _pendingContext.FreshWithin(TimeSpan.FromMinutes(5))
             ? _pendingContext : Interop.WindowContext.Foreground();
-        if (toClipboard) _pendingContext = default;
+        // Same pairing for the trigger: the clipboard watcher stamps its own,
+        // esgee's paths left theirs in _pendingTrigger when they started.
+        var trigger = capture.Trigger ??
+                      (toClipboard && _pendingTrigger is not null &&
+                       DateTime.UtcNow - _pendingTriggerAt < TimeSpan.FromMinutes(5)
+                          ? _pendingTrigger : toClipboard ? "unknown" : null);
+        if (toClipboard)
+        {
+            _pendingContext = default;
+            _pendingTrigger = null;
+        }
         try
         {
             // Encoding and hashing an ultrawide grab is tens of milliseconds;
@@ -356,7 +396,7 @@ public partial class App : Application
                 var fresh = saved.TakenAt == capture.TakenAt;
                 if (fresh)
                 {
-                    try { _store.SetContext(saved.Id, context.Title, context.Process); }
+                    try { _store.SetContext(saved.Id, context.Title, context.Process, trigger); }
                     catch (Exception ex) { Log.Warn($"capture context not stored: {ex.Message}"); }
                 }
                 return (saved, fresh);
@@ -374,7 +414,7 @@ public partial class App : Application
                 await _clipboard.CopyShotAsync(shot, "capture", clipboardIntent);
             }
 
-            Log.Info($"captured {shot.Width}x{shot.Height} -> {shot.Path}");
+            Log.Info($"captured {shot.Width}x{shot.Height} -> {shot.Path} (id {shot.Id}, via {trigger ?? "?"})");
 
             // Strictly after save → shelf → clipboard: projects never delay or
             // break the capture itself.
@@ -396,10 +436,18 @@ public partial class App : Application
     private async void OnRecorded(RecordingResult rec)
     {
         var clipboardIntent = _clipboard.ReserveIntent();
+        var trigger = _recordTrigger;
+        _recordTrigger = null;
         try
         {
-            var shot = await Task.Run(() => _store.AddFile(
-                rec.Mp4Path, rec.Width, rec.Height, rec.StartedAt, "video", rec.DurationMs));
+            var shot = await Task.Run(() =>
+            {
+                var added = _store.AddFile(
+                    rec.Mp4Path, rec.Width, rec.Height, rec.StartedAt, "video", rec.DurationMs);
+                try { _store.SetContext(added.Id, null, null, trigger ?? "unknown"); }
+                catch (Exception ex) { Log.Warn($"recording context not stored: {ex.Message}"); }
+                return added;
+            });
 
             _shelf.Push(shot);
             _sync?.Enqueue(shot.Id);
@@ -417,18 +465,59 @@ public partial class App : Application
         }
     }
 
-    /// <summary>One dispatch for every trigger (hotkeys, hot corner) by action name.</summary>
-    private void RunAction(string action)
+    /// <summary>
+    /// One dispatch for every trigger — hotkeys, tray, hot corner, command
+    /// channel — by action name. <paramref name="trigger"/> says who asked
+    /// ("hotkey Ctrl+Shift+S", "tray", "hot corner", "command (mcp)"), and
+    /// lands in exactly one log line per capture plus the shot's context row,
+    /// so a capture nobody remembers taking explains itself (2026-12: 207 of
+    /// alphalfa's 609 region captures had no trigger in the log).
+    /// </summary>
+    private void RunAction(string action, string trigger)
     {
-        _pendingContext = Interop.WindowContext.Foreground(); // before the overlay takes focus
+        var context = Interop.WindowContext.Foreground(); // before the overlay takes focus
+        if (action != "record" && _capture is { Busy: true })
+        {
+            // Mid-selection: the request is dropped, and the capture in flight
+            // keeps its own context and trigger.
+            Log.Info($"capture: {action} via {trigger} ignored (busy)");
+            return;
+        }
+
+        Log.Info($"capture: {action} via {trigger}; foreground {Interop.WindowContext.Describe(context)}");
+        if (action == "record")
+        {
+            if (_record is { IsRecording: false }) _recordTrigger = trigger;
+            _record?.Toggle();
+            return;
+        }
+
+        _pendingContext = context;
+        _pendingTrigger = trigger;
+        _pendingTriggerAt = DateTime.UtcNow;
         switch (action)
         {
             case "region": _capture?.Begin(); break;
             case "screen": _capture?.BeginFullscreen(); break;
             case "last": _capture?.BeginLastRegion(); break;
             case "timer": _capture?.BeginTimed(); break;
-            case "record": _record?.Toggle(); break;
         }
+    }
+
+    /// <summary>The trigger a command-channel client named with a trailing
+    /// "via:&lt;caller&gt;" word (archive, mcp, cli, menu, start). Callers from
+    /// before 0.3.7 send none and read as plain "command".</summary>
+    private static string CommandTrigger(IEnumerable<string> words)
+    {
+        var via = words.FirstOrDefault(w => w.StartsWith("via:", StringComparison.OrdinalIgnoreCase))?[4..];
+        via = new string((via ?? "").ToLowerInvariant()
+            .Where(c => char.IsAsciiLetterOrDigit(c) || c == '-').Take(24).ToArray());
+        return via switch
+        {
+            "" => "command",
+            "archive" => "archive window",
+            _ => $"command ({via})",
+        };
     }
 
     // ---- projects (docs/PROJECTS.md) -----------------------------------------
@@ -709,14 +798,16 @@ public partial class App : Application
                 var mode = NormalizeCaptureMode(words.ElementAtOrDefault(1) ?? "region");
                 if (mode is null) return "error unknown capture mode (region|screen|last|timer)";
                 var wait = words.Skip(2).Any(w => w.Equals("wait", StringComparison.OrdinalIgnoreCase));
-                return await Dispatcher.InvokeAsync(() => CaptureForCommandAsync(mode, wait)).Task.Unwrap();
+                var trigger = CommandTrigger(words.Skip(2));
+                return await Dispatcher.InvokeAsync(() => CaptureForCommandAsync(mode, wait, trigger)).Task.Unwrap();
 
             case "record":
+                var recordTrigger = CommandTrigger(words.Skip(1));
                 return await Dispatcher.InvokeAsync(() =>
                 {
                     if (_record is null) return "error recording unavailable";
                     var wasRecording = _record.IsRecording;
-                    _record.Toggle();
+                    RunAction("record", recordTrigger);
                     return wasRecording ? "ok stopping"
                         : _record.IsRecording ? "ok started" : "error recording did not start (see esgee.log)";
                 });
@@ -756,28 +847,25 @@ public partial class App : Application
     /// ("ok &lt;id&gt; &lt;path&gt;") or the flow went idle without one ("cancelled" —
     /// Esc in the overlay). Instant modes never set Busy, so idle is measured
     /// generously enough to cover an ultrawide encode on a loaded machine.</summary>
-    private async Task<string> CaptureForCommandAsync(string mode, bool wait)
+    private async Task<string> CaptureForCommandAsync(string mode, bool wait, string trigger)
     {
         if (_capture is null) return "error capture unavailable";
         // Busy only covers the overlay; instant modes never set it, and region
         // sets it after the frame grab. The flag closes that gap for concurrent
         // commands (two agent requests, a double-clicked menu entry).
-        if (_capture.Busy || _commandCaptureInFlight) return "busy";
+        if (_capture.Busy || _commandCaptureInFlight)
+        {
+            Log.Info($"capture: {mode} via {trigger} ignored (busy)");
+            return "busy";
+        }
         _commandCaptureInFlight = true;
 
-        _pendingContext = Interop.WindowContext.Foreground();
         var saved = new TaskCompletionSource<Shot>(TaskCreationOptions.RunContinuationsAsynchronously);
         void OnSaved(Shot shot) => saved.TrySetResult(shot);
         ShotSaved += OnSaved;
         try
         {
-            switch (mode)
-            {
-                case "region": _capture.Begin(); break;
-                case "screen": _capture.BeginFullscreen(); break;
-                case "last": _capture.BeginLastRegion(); break;
-                case "timer": _capture.BeginTimed(); break;
-            }
+            RunAction(mode, trigger);
         }
         catch
         {
@@ -855,16 +943,16 @@ public partial class App : Application
             menu.Items.Add(item);
         }
 
-        Labelled(new Forms.ToolStripMenuItem(null, null, (_, _) => _capture?.Begin()),
+        Labelled(new Forms.ToolStripMenuItem(null, null, (_, _) => RunAction("region", "tray")),
             () => Item("Capture region", "region"));
-        Labelled(new Forms.ToolStripMenuItem(null, null, (_, _) => _capture?.BeginFullscreen()),
+        Labelled(new Forms.ToolStripMenuItem(null, null, (_, _) => RunAction("screen", "tray")),
             () => Item("Capture screen", "screen"));
-        Labelled(new Forms.ToolStripMenuItem(null, null, (_, _) => _capture?.BeginLastRegion()),
+        Labelled(new Forms.ToolStripMenuItem(null, null, (_, _) => RunAction("last", "tray")),
             () => Item("Repeat last region", "last"));
-        Labelled(new Forms.ToolStripMenuItem(null, null, (_, _) => _capture?.BeginTimed()),
+        Labelled(new Forms.ToolStripMenuItem(null, null, (_, _) => RunAction("timer", "tray")),
             () => Item($"Timed capture ({Math.Clamp(_settings.TimerSeconds, 1, 60)}s)", "timer"));
 
-        var record = new Forms.ToolStripMenuItem(null, null, (_, _) => _record?.Toggle());
+        var record = new Forms.ToolStripMenuItem(null, null, (_, _) => RunAction("record", "tray"));
         string RecordText() => _record is { IsRecording: true }
             ? Item("Stop recording", "record")
             : Item("Record region / screen", "record");
@@ -933,8 +1021,12 @@ public partial class App : Application
         {
             CheckOnClick = true,
             Checked = _settings.HotCornerEnabled,
-            ToolTipText = "Rest the mouse in the bottom-right corner for a capture strip — " +
-                          "works even when Remote Desktop has the keyboard.",
+            ToolTipText = _settings.HotCornerMode == "always"
+                ? "Rest the mouse in the bottom-right corner for a capture strip — " +
+                  "works even when Remote Desktop has the keyboard."
+                : "Rest the mouse in the bottom-right corner for a capture strip while a " +
+                  "Remote Desktop or streaming window is in front (the keyboard belongs to it " +
+                  "then). Set HotCornerMode to \"always\" in settings to arm it everywhere.",
         };
         hotCorner.Click += (_, _) =>
         {

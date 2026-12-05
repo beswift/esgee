@@ -25,6 +25,9 @@ public static class ShellMenu
         @"Software\Classes\Directory\Background\shell\esgee",
     ];
 
+    // "--via menu" / "--via start" name the caller in the capture's trigger
+    // line ("capture: region via command (menu)"), so a right-click or a
+    // mouse-button binding is told apart from a script running --capture.
     private static readonly (string Key, string Label, string Args, bool SeparatorBefore)[] Verbs =
     [
         ("01region", "Capture region", "--capture region", false),
@@ -34,6 +37,17 @@ public static class ShellMenu
         ("05record", "Record / stop recording", "--record", true),
         ("06archive", "Open archive", "--archive", true),
     ];
+
+    private static string MenuArgs(string args) => args == "--archive" ? args : $"{args} --via menu";
+    private static string StartArgs(string args) => $"{args} --via start";
+
+    /// <summary>True when the registered entries point at another exe or
+    /// predate the caller tag — re-registering is idempotent.</summary>
+    public static bool NeedsRefresh(string exe)
+    {
+        using var key = Registry.CurrentUser.OpenSubKey($@"{Roots[0]}\shell\{Verbs[0].Key}\command");
+        return key?.GetValue(null) as string != $"\"{exe}\" {MenuArgs(Verbs[0].Args)}";
+    }
 
     private static string ShortcutDir => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.Programs), "esgee");
@@ -90,7 +104,7 @@ public static class ShellMenu
                 verb.SetValue("MUIVerb", label);
                 if (separatorBefore) verb.SetValue("CommandFlags", 0x20, RegistryValueKind.DWord); // ECF_SEPARATORBEFORE
                 using var command = verb.CreateSubKey("command");
-                command.SetValue(null, $"\"{exe}\" {args}");
+                command.SetValue(null, $"\"{exe}\" {MenuArgs(args)}");
             }
         }
 
@@ -122,7 +136,7 @@ public static class ShellMenu
                 var name = label.Replace(" / stop recording", "");
                 dynamic link = shell.CreateShortcut(Path.Combine(ShortcutDir, $"esgee {name}.lnk"));
                 link.TargetPath = exe;
-                link.Arguments = args;
+                link.Arguments = StartArgs(args);
                 link.IconLocation = $"{exe},0";
                 link.Description = $"esgee: {label}";
                 link.Save();

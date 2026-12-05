@@ -40,8 +40,9 @@ public sealed class HotkeyManager : IDisposable
     private readonly List<Binding> _bindings = [];
     private readonly DispatcherTimer _retry;
 
-    /// <summary>Fires with the action name of the chord that was pressed.</summary>
-    public event Action<string>? Pressed;
+    /// <summary>Fires with the action name and the chord that was pressed —
+    /// "which chord fired" is the first question about an unexpected capture.</summary>
+    public event Action<string, string>? Pressed;
 
     /// <summary>Fires when a chord that was unavailable gets registered.</summary>
     public event Action? Changed;
@@ -97,6 +98,11 @@ public sealed class HotkeyManager : IDisposable
     public IReadOnlyList<(string Action, string Chord)> Bound =>
         [.. _bindings.Where(b => b.Registered).Select(b => (b.Action, b.Chord))];
 
+    /// <summary>Every parsed chord with its registration state, backups
+    /// included — what /health reports per machine.</summary>
+    public IReadOnlyList<Diagnostics.HotkeyStatus> Statuses =>
+        [.. _bindings.Select(b => new Diagnostics.HotkeyStatus(b.Chord, b.Action, b.Backup, b.Registered))];
+
     /// <summary>Non-backup chords another app currently holds.</summary>
     public IReadOnlyList<(string Action, string Chord)> Unavailable =>
         [.. _bindings.Where(b => !b.Registered && !b.Backup).Select(b => (b.Action, b.Chord))];
@@ -137,8 +143,8 @@ public sealed class HotkeyManager : IDisposable
             _bindings.FirstOrDefault(b => b.Id == (int)w && b.Registered) is { } binding)
         {
             handled = true;
-            Log.Info($"hotkey pressed -> {binding.Action}");
-            Pressed?.Invoke(binding.Action);
+            Log.Info($"hotkey pressed: {binding.Chord} -> {binding.Action}");
+            Pressed?.Invoke(binding.Action, binding.Chord);
         }
         return IntPtr.Zero;
     }

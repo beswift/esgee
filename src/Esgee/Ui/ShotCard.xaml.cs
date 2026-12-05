@@ -170,14 +170,15 @@ public partial class ShotCard : UserControl
             if (attempt != _dragAttempt || !_dragPreparingOrActive || !IsMouseCaptured ||
                 _leaving || !IsLoaded || Mouse.LeftButton != MouseButtonState.Pressed)
             {
-                Log.Info($"drag-out: shot {_shot.Id} ready after release " +
-                         $"({prepare.ElapsedMilliseconds} ms); cancelled");
+                Log.Info($"drag: shelf shot {_shot.Id} -> not-started (released while preparing, " +
+                         $"{prepare.ElapsedMilliseconds} ms; captured={IsMouseCaptured}, " +
+                         $"button={Mouse.LeftButton})");
                 return;
             }
 
             var data = DragSource.BuildDataObject(transfer);
             if (IsMouseCaptured) ReleaseMouseCapture();
-            var effect = DragDrop.DoDragDrop(this, data, DragDropEffects.Copy);
+            var effect = DragOutcome.Run(this, data, $"shelf shot {_shot.Id}", prepare.ElapsedMilliseconds);
 
             // Dropped somewhere real — its job is done, get it off the shelf.
             if (effect != DragDropEffects.None) { Leave(); return; }

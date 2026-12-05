@@ -57,7 +57,7 @@ internal static class Program
               esgee-node --share-invite --archive-root <dir> [--hint <name>] [--port 43118]
               esgee-node --recent [n]        [--archive-root <dir>]
               esgee-node --search <words...> [--archive-root <dir>]
-              esgee-node --doctor            [--archive-root <dir>]
+              esgee-node --doctor            [--archive-root <dir>] [--from any|MACHINE]
 
             --serve binds the machine's Tailscale IPv4 unless --bind names a
             specific interface address (127.0.0.1 is fine for local testing;
@@ -121,6 +121,7 @@ internal static class Program
 
         using var store = new ShotStore(settings.ArchiveRoot);
         using var server = PeerServer.TryStart(store, token, port, new ImageSharpThumbEncoder(), bind);
+        if (server is not null) server.HostKind = "node";
         if (server is null)
         {
             Console.Error.WriteLine("esgee-node: server failed to start — esgee.log has the reason");

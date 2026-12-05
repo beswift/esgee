@@ -33,6 +33,16 @@ internal static partial class CommandCli
             _archiveRoot = list[at + 1];
             list.RemoveRange(at, 2);
         }
+        // `--via <caller>` names who ran us in the capture's trigger line —
+        // the right-click entries say "menu", Start actions "start"; a bare
+        // command line (scripts, Stream Deck, a terminal) is "cli".
+        var via = "cli";
+        var viaAt = list.FindIndex(a => a.TrimStart('-').Equals("via", StringComparison.OrdinalIgnoreCase));
+        if (viaAt >= 0 && viaAt + 1 < list.Count)
+        {
+            via = list[viaAt + 1];
+            list.RemoveRange(viaAt, 2);
+        }
         args = [.. list];
 
         if (args.Length == 0) return null;
@@ -46,10 +56,10 @@ internal static partial class CommandCli
                 if (App.NormalizeCaptureMode(mode) is not { } normalized)
                     return Fail($"unknown capture mode '{mode}' (region|screen|last|timer)");
                 var wait = args.Any(a => a.TrimStart('-').Equals("wait", StringComparison.OrdinalIgnoreCase));
-                return Send($"capture {normalized}{(wait ? " wait" : "")}");
+                return Send($"capture {normalized}{(wait ? " wait" : "")} via:{via}");
             }
             case "record":
-                return Send("record");
+                return Send($"record via:{via}");
             case "mcp":
                 return RunMcp();
             case "project-hook":
@@ -93,7 +103,7 @@ internal static partial class CommandCli
                 new WpfAgentImageEncoder(),
                 // Never auto-start from an agent's process tree (see
                 // CommandChannel.StartResidentDetached); a clear error is better.
-                capture: mode => CommandChannel.SendAsync($"capture {mode} wait",
+                capture: mode => CommandChannel.SendAsync($"capture {mode} wait via:mcp",
                     TimeSpan.FromMilliseconds(800), TimeSpan.FromMinutes(4)),
                 extraTools: ProjectHub.McpTools(store, $"mcp:{Environment.ProcessId}"));
             Task.Run(() => server.RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput()))
