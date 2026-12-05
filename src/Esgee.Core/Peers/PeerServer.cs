@@ -572,8 +572,7 @@ public sealed class PeerServer : IDisposable
             Log.Warn($"peers: /capture {what} from {remote} refused — agent capture is off on this machine");
             await WriteJsonAsync(stream, 403, new
             {
-                error = $"agent capture is off on {AppIdentity.Machine}: the user can turn it on there " +
-                        "(tray → Peers → Let agents capture this screen)",
+                error = Mesh.AgentCaptureOff(AppIdentity.Machine),
             });
             return;
         }

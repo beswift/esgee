@@ -7,7 +7,7 @@ machine: alphalfa
 tool: claude
 agent: claude
 status: in-progress
-next: Ben decides the AgentRemoteCapture default (off now), reviews the PR, merges to main; release tag is his call
+next: Ben reviews PR #5 and merges to main; release tag is his call
 ---
 
 # Agents: two-way, in-turn access over MCP (2026-12-05)
@@ -31,8 +31,9 @@ User guide: `docs/INTEGRATIONS.md` "Two-way". Wire: `docs/PROTOCOL.md`.
   clipboard (here or on another machine), through the normal pipeline.
 
 ## Open
-- **Default for AgentRemoteCapture**: asked Ben through the parent session;
-  shipped OFF pending his answer (`Settings.AgentRemoteCapture`, one line, plus
-  "off by default" in INTEGRATIONS.md / NOTES.md).
+- **AgentRemoteCapture defaults to OFF** — Ben's decision (2026-12-05, via the
+  parent session): off until he ticks "Let agents capture this screen" in that
+  machine's tray. A refused take_screenshot(machine=…) tells the agent exactly
+  that (machine, tray path, alternatives) so it can tell Ben what to flip.
 - Each machine needs the new build before its screen/shelf is reachable;
   older peers are handled (skipped or polled) by capability.

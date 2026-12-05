@@ -66,8 +66,13 @@ agent setup on every machine; nothing here touches that.
 - Window context now travels in peer listings (own machines, token-gated);
   share DTOs untouched. Updated the `shot_context` comment that said
   "never sent to peers".
-- `AgentRemoteCapture` default **false** — asked Ben via the parent session,
-  no answer before the PR; one-line change if he wants it on.
+- `AgentRemoteCapture` default **false** — Ben's decision (via the parent
+  session, after the PR opened). He also asked that the refusal be readable:
+  `Mesh.AgentCaptureOff(machine)` is composed on the asking side (same text
+  whatever version answers) and names the machine, the tray path, and the
+  alternatives (wait_for_capture, a machine where it's on); list_machines
+  names the toggle too. Verified: FARBOX → LOOPBOX with the switch off →
+  that text, `peers: /capture window "anything" … refused`.
 
 ## Verification (alphalfa, 2026-12-05)
 Harness (build/agenttest, gitignored): node stdio JSON-RPC client driving

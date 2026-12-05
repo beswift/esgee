@@ -383,7 +383,7 @@ public sealed class McpServer
                 {
                     var caps = ping.EffectiveCapabilities;
                     var capture = caps.Contains(PeerProtocol.CapCapture) ? "agent capture on"
-                        : caps.Contains(PeerProtocol.CapShelf) ? "agent capture off (the user can allow it there: tray → Peers)"
+                        : caps.Contains(PeerProtocol.CapShelf) ? "agent capture off (the user can turn it on there: esgee tray icon → Peers → \"Let agents capture this screen\")"
                         : "no agent capture";
                     var shelf = caps.Contains(PeerProtocol.CapShelf) ? "shelf" : "no shelf";
                     sb.Append($"{ping.Machine}: {ping.Captures} captures, esgee {ping.Version}, {capture}, {shelf} ({info.BaseUrl})\n");

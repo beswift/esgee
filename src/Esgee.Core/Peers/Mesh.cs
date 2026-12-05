@@ -384,11 +384,26 @@ public sealed class Mesh
             throw new InvalidOperationException(
                 $"{peer.Ping.Machine} can't take screenshots for agents (esgee {peer.Ping.Version} there is too old, or it's a headless node)");
         }
+        catch (PeerRefusedException ex) when (ex.Status == 403)
+        {
+            // Composed here, not relayed: the agent must be able to tell the
+            // user exactly what to flip, whatever version answered.
+            throw new InvalidOperationException(AgentCaptureOff(peer.Ping.Machine));
+        }
         catch (PeerRefusedException ex)
         {
             throw new InvalidOperationException(ex.Message);
         }
     }
+
+    /// <summary>What an agent hears when a machine's "Let agents capture this
+    /// screen" switch is off (the default): what to ask the user to change,
+    /// and what it can do meanwhile.</summary>
+    public static string AgentCaptureOff(string machine) =>
+        $"{machine} doesn't let agents take screenshots (off by default). Ask the user to turn it on " +
+        $"there if they want that: on {machine}, right-click the esgee tray icon → Peers → " +
+        "\"Let agents capture this screen\". Meanwhile you can ask them to capture it and call " +
+        "wait_for_capture, or capture a machine where it's on (list_machines shows which).";
 
     /// <summary>Saves an agent's hand-off into THIS machine's archive (the
     /// pipeline's save step); the resident takes it from there to the shelf.</summary>
