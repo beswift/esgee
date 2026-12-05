@@ -114,9 +114,11 @@ Defined capabilities:
 | `annotate` | Accepts annotation and comment writes |
 | `record` | Archive may contain `kind: "video"` items with GIF siblings |
 | `projects` | Serves `GET /projects` and files ingested captures that name one of its projects |
+| `health` | Serves `GET /health` (diagnostics: hotkeys, capture triggers, drag outcomes, recent problems) |
 
-The Windows implementation answers `["peer", "record", "projects"]` (2026-11;
-`["peer", "record"]` before). The share node
+The Windows implementation answers `["peer", "record", "projects", "health"]`
+(2026-12; `["peer", "record", "projects"]` in 0.3.5–0.3.6, `["peer", "record"]`
+before). The share node
 answers `["share", "annotate"]` — comment writes shipped first; the
 annotation-layer route is still designed-only and answers 404 until it lands,
 which additive-tolerant clients must handle anyway.
@@ -137,7 +139,40 @@ POST /ingest        multipart/form-data: "meta" JSON + "file" bytes
 POST /pair          {pin, machine} → {token, machine}
 GET  /projects      [{name, captures}] — projects that live on this machine
                     (capability "projects"; older peers 404 → treat as none)
+GET  /health        this machine's own diagnostics (capability "health"; see below)
 ```
+
+### Health
+
+`GET /health` is how a "random capture" or a dead drag on one machine gets
+diagnosed from another (`esgee --doctor --from any|MACHINE`). Same token gate
+and tailnet-only bind as every other route; nothing is collected or pushed
+anywhere — the answer is computed on request from the machine's own log and
+index. Fields (snake_case, additive like everything else):
+
+```
+app, machine, version, host          host: "app" (tray resident) | "serve" | "node"
+started_at, uptime_seconds, log_file
+ui_responsive                        null on headless hosts; false = the resident's
+                                     UI thread didn't answer within 3 s
+elevated, remote_session, shelf_cards   resident only
+hotkeys        [{chord, action, backup, registered}]   resident only
+hot_corner     {enabled, mode, armed_by, shown7d, used7d, ignored7d}
+capture_requests7d      {"<mode> via <trigger>": n}        from "capture:" log lines
+overlay_outcomes7d      {"<mode> via <trigger>": {"committed by drag": n, "cancelled by Esc": n, …}}
+capture_foreground7d    {"<mode> via <trigger>": {"<process>": n}}   app in front at trigger time
+captures_saved7d        {"<trigger>": n}    this machine's own captures, from the index;
+                                            "untracked" = saved before triggers were recorded
+drags7d                 {"shelf copy": n, "shelf none": n, "archive copy": n, …}
+recent_drag_failures    last 10 drag log lines that didn't end in Copy/Move/Link
+lifecycle7d             {"starts": n, "session endings": n, "unhandled exceptions": n, …}
+recent_problems         last 20 WARN/ERR log lines
+```
+
+Triggers read like `hotkey Ctrl+Shift+S`, `tray`, `hot corner`, `archive
+window`, `command (cli|menu|start|mcp)`, `command` (a caller older than the
+`via:` tag), and `clipboard (<owner process>)` for captures the clipboard
+watcher picked up from another tool.
 
 ### Shot metadata
 

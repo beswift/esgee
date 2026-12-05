@@ -25,7 +25,13 @@ one thread parked on a named pipe and a ~12 Hz cursor poll (hot corner).
 
 The right-click menu and Start actions are on by default for installed
 copies (tray → *Right-click menu & Start actions* to turn off); the hot corner
-is on by default (tray → *Hot corner*). On Windows 11 the right-click entries
+is on by default (tray → *Hot corner*) but, since 0.3.7, **armed only while a
+remote-desktop or streaming client is in front** (mstsc, msrdc, Hyper-V,
+Moonlight, Parsec, RustDesk, AnyDesk, TeamViewer, VNC, Horizon, Citrix — or the
+session itself is remote). Everywhere else the corner is the clock and Show
+Desktop, and the strip only got in the way (alphalfa: shown 13 times, used 0).
+`"HotCornerMode": "always"` in settings.json restores the old behavior;
+`"HotCornerApps": ["MyClient"]` adds process names. On Windows 11 the right-click entries
 live under *Show more options* (Shift+right-click goes straight there): the new
 top-level menu requires a signed app package, and esgee is unsigned.
 
@@ -35,6 +41,14 @@ the resident. `esgee --capture` is handled before WPF starts, so a right-click
 or mouse-button capture costs ~150 ms of process start; `--wait` returns the
 saved shot (`ok <id> <path>`) in ~350 ms. If esgee isn't running, the command
 starts it first.
+
+Every caller names itself with a trailing `via:<caller>` word (`capture region
+wait via:mcp`), so each capture's log line and context row say who asked:
+`archive window`, `command (mcp)`, `command (menu)` (right-click entries run
+`--capture … --via menu`), `command (start)` (Start actions), `command (cli)`
+(anything else running `esgee --capture`; pass `--via <name>` to label your
+own script or Stream Deck button). The tray says `tray`, hotkeys
+`hotkey <chord>`, the hot corner `hot corner`. `esgee --doctor` counts them.
 
 ## Agents (Claude Code, Codex, Claude desktop)
 

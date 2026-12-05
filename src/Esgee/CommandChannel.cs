@@ -16,9 +16,13 @@ namespace Esgee;
 /// <remarks>
 /// Grammar (space-separated, first word is the verb):
 ///   ping                                  → "ok esgee &lt;version&gt;"
-///   capture region|screen|last|timer [wait] → "ok" | "ok &lt;id&gt; &lt;path&gt;" | "cancelled" | "busy" | "error …"
-///   record                                → "ok started" | "ok stopped"
+///   capture region|screen|last|timer [wait] [via:&lt;caller&gt;]
+///                                         → "ok" | "ok &lt;id&gt; &lt;path&gt;" | "cancelled" | "busy" | "error …"
+///   record [via:&lt;caller&gt;]                → "ok started" | "ok stopped"
 ///   archive                               → "ok"
+/// via:&lt;caller&gt; (archive, mcp, cli, menu, start, …) names the trigger in the
+/// capture's log line and context row; older clients omit it, older residents
+/// ignore it.
 /// CurrentUserOnly on both ends: another account on the machine can't connect.
 /// </remarks>
 public static class CommandChannel

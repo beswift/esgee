@@ -209,7 +209,7 @@ public partial class ArchiveWindow : Window
         try
         {
             var reply = await CommandChannel.SendEnsuringResidentAsync(
-                recording ? "record" : $"capture {mode} wait", TimeSpan.FromMinutes(4));
+                recording ? "record via:archive" : $"capture {mode} wait via:archive", TimeSpan.FromMinutes(4));
             Log.Info($"archive: new {mode} -> {reply ?? "no resident"}");
         }
         catch (Exception ex)
@@ -742,9 +742,12 @@ public partial class ArchiveWindow : Window
                 // window own the gesture now. Never gate on who holds mouse
                 // capture — the button state below is the ground truth.
                 if (attempt != _dragAttempt || gen != _generation || !panel.IsLoaded) return;
+                var what = entry.IsRemote ? $"archive {entry.Remote!.Peer.Name}:{shot.Id}"
+                    : entry is { IsShare: true, ShareItem: { } sharedItem } ? $"archive share item {sharedItem.Item}"
+                    : $"archive shot {shot.Id}";
                 if (Mouse.LeftButton != MouseButtonState.Pressed)
                 {
-                    Log.Info($"archive: drag ready after release (materialize " +
+                    Log.Info($"drag: {what} -> not-started (released while preparing; materialize " +
                              $"{materialize.ElapsedMilliseconds} ms, prepare " +
                              $"{prepare.ElapsedMilliseconds} ms)");
                     FlashTitle("ready — drag again");
@@ -759,7 +762,8 @@ public partial class ArchiveWindow : Window
                 else if (entry is { IsShare: true, ShareItem: { } dragged })
                     Log.Info($"archive: dragging share item {dragged.Item} via cache {local.Path}");
                 if (panel.IsMouseCaptured) panel.ReleaseMouseCapture();
-                DragDrop.DoDragDrop(panel, DragSource.BuildDataObject(transfer), DragDropEffects.Copy);
+                DragOutcome.Run(panel, DragSource.BuildDataObject(transfer), what,
+                    materialize.ElapsedMilliseconds + prepare.ElapsedMilliseconds);
             }
             catch (Exception ex)
             {

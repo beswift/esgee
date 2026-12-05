@@ -5,9 +5,19 @@ namespace Esgee;
 /// <summary>Deliberately tiny. A tray app with no window needs a paper trail.</summary>
 public static class Log
 {
-    private static readonly string Path = System.IO.Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "esgee", "esgee.log");
+    // ESGEE_LOG points a test instance at its own file (same idea as
+    // ESGEE_SETTINGS / ESGEE_INSTANCE): a side-by-side test run otherwise
+    // mixes its lines into the real resident's log, and /health counts
+    // captures and drags from that log.
+    private static readonly string Path =
+        Environment.GetEnvironmentVariable("ESGEE_LOG") is { Length: > 0 } overridden
+            ? System.IO.Path.GetFullPath(overridden)
+            : System.IO.Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "esgee", "esgee.log");
+
+    /// <summary>The file this process logs to (what --doctor and /health read).</summary>
+    public static string FilePath => Path;
 
     private static readonly Lock Gate = new();
 

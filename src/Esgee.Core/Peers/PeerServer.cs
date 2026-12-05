@@ -33,8 +33,19 @@ public sealed class PeerServer : IDisposable
 
     // What this implementation serves (docs/PROTOCOL.md "Capability
     // negotiation"): the peer routes, over an archive that may hold
-    // recordings. No share or annotate routes here yet.
-    private static readonly string[] Capabilities = ["peer", "record", "projects"];
+    // recordings. No share or annotate routes here yet. "health" = GET /health
+    // (2026-12); `--doctor --from` skips machines that don't list it.
+    private static readonly string[] Capabilities = ["peer", "record", "projects", "health"];
+
+    /// <summary>What kind of process is serving, as /health reports it: "app"
+    /// (the tray resident), "serve" (`esgee --serve`), "node" (esgee-node).</summary>
+    public string HostKind { get; set; } = "headless";
+
+    /// <summary>The resident's own state for /health (hotkeys, hot corner).
+    /// Called on a connection thread; the resident marshals to its UI thread
+    /// and answers null if that thread doesn't respond in time — which /health
+    /// then reports as such, because a wedged UI thread IS the diagnosis.</summary>
+    public Func<Task<Diagnostics.AppHealth?>>? AppHealth { get; set; }
 
     // Non-null only while a pairing window is open — the sole time POST /pair
     // is routed at all (closed, it falls through the token gate like any
@@ -307,6 +318,29 @@ public sealed class PeerServer : IDisposable
         if (req.Method == "POST" && path == "/ingest")
         {
             await HandleIngestAsync(stream, req, remote);
+            return;
+        }
+
+        if (req.Method == "GET" && path == "/health")
+        {
+            Diagnostics.AppHealth? app = null;
+            bool? uiResponsive = null;
+            if (AppHealth is { } provider)
+            {
+                try
+                {
+                    app = await provider().WaitAsync(TimeSpan.FromSeconds(3));
+                    uiResponsive = app is not null;
+                }
+                catch (TimeoutException) { uiResponsive = false; }
+                catch (Exception ex)
+                {
+                    Log.Warn($"peers: /health app state failed: {ex.Message}");
+                }
+            }
+            var health = Diagnostics.HealthReport.Build(_store, HostKind, app, uiResponsive);
+            Log.Info($"peers: /health from {remote}");
+            await WriteJsonAsync(stream, 200, health);
             return;
         }
 
