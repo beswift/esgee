@@ -137,7 +137,7 @@ esgee --capture screen --wait                # take one, print its path
 
 Point an agent at these and it can retrieve "that error dialog from last
 Tuesday" by content. Better: give it the MCP server
-(`claude mcp add --scope user --transport stdio esgee -- "<path to esgee.exe>" --mcp`;
+(`claude mcp add --scope user --transport stdio esgee "<path to esgee.exe>" mcp`;
 tray → Project ▸ *Copy agent setup* has the exact commands for Claude Code and
 Codex), and use **projects** so new captures announce themselves to Claude —
 see [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md). See [AGENTS.md](AGENTS.md) for repo conventions if

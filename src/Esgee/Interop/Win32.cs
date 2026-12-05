@@ -172,4 +172,45 @@ internal static partial class Win32
         var on = 1;
         DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref on, sizeof(int));
     }
+
+    private const int APPMODEL_ERROR_NO_PACKAGE = 15700;
+    private const int ERROR_INSUFFICIENT_BUFFER = 122;
+
+    [LibraryImport("kernel32.dll")]
+    private static partial int GetCurrentPackageFullName(ref uint packageFullNameLength, IntPtr packageFullName);
+
+    /// <summary>
+    /// The MSIX package this process runs inside, or null. esgee itself is
+    /// never packaged, so any answer means we were spawned inside someone
+    /// else's app container — in practice the Claude desktop app launching
+    /// `esgee mcp` for an agent. In there %LOCALAPPDATA% (settings, log, the
+    /// whole Velopack install) and HKCU are copy-on-write shadows: a resident
+    /// started in it reads stale settings, archives to the wrong place, and
+    /// a Velopack apply from it force-stops the real resident (2026-11-28,
+    /// docs/NOTES.md "Launched inside another app's container").
+    /// </summary>
+    public static string? ForeignPackage()
+    {
+        try
+        {
+            uint length = 0;
+            var rc = GetCurrentPackageFullName(ref length, IntPtr.Zero);
+            if (rc == APPMODEL_ERROR_NO_PACKAGE || rc != ERROR_INSUFFICIENT_BUFFER || length == 0) return null;
+            var buffer = Marshal.AllocHGlobal((int)length * sizeof(char));
+            try
+            {
+                return GetCurrentPackageFullName(ref length, buffer) == 0
+                    ? Marshal.PtrToStringUni(buffer) ?? "(unknown package)"
+                    : "(unknown package)";
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return null; // pre-Windows 8: no packages at all
+        }
+    }
 }

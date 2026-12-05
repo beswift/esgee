@@ -103,6 +103,17 @@ public partial class App : Application
         // index alongside the resident instance.
         if (args.Any(a => a.TrimStart('-').Equals("archive", StringComparison.OrdinalIgnoreCase)))
         {
+            // Inside another app's container a window here would read (and
+            // could save) shadowed settings; the resident opens it instead.
+            if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ESGEE_INSTANCE"))
+                && Interop.Win32.ForeignPackage() is { } archiveHost)
+            {
+                Log.Warn($"started inside package {archiveHost}; asking the resident to open the archive");
+                ShutdownMode = ShutdownMode.OnExplicitShutdown;
+                Task.Run(() => CommandChannel.SendEnsuringResidentAsync("archive", TimeSpan.FromSeconds(5)))
+                    .ContinueWith(_ => Dispatcher.Invoke(Shutdown));
+                return;
+            }
             ShutdownMode = ShutdownMode.OnLastWindowClose;
             _store = new ShotStore(_settings.ArchiveRoot);
             _clipboard = new Interop.ClipboardService(Dispatcher);
@@ -114,6 +125,21 @@ public partial class App : Application
         // ESGEE_INSTANCE names a side-by-side test install (the update harness
         // runs a throwaway Velopack install next to the real one).
         var instance = Environment.GetEnvironmentVariable("ESGEE_INSTANCE");
+
+        // Never become the resident inside another app's MSIX container (an
+        // agent's `esgee mcp` from the Claude desktop app, or a post-update
+        // relaunch that ran in one): everything under %LOCALAPPDATA% is a
+        // stale shadow in there. Hand off to the shell, which starts esgee
+        // outside it — or reaches the singleton if one is already up. Named
+        // test instances are exempt: harnesses run them from such shells.
+        if (string.IsNullOrEmpty(instance) && Interop.Win32.ForeignPackage() is { } residentHost)
+        {
+            Log.Warn($"started inside package {residentHost}; handing the resident off to the shell");
+            CommandChannel.StartResidentDetached();
+            Shutdown();
+            return;
+        }
+
         var singleton = string.IsNullOrEmpty(instance) ? "esgee.singleton" : $"esgee.singleton.{instance}";
         _single = new Mutex(initiallyOwned: true, singleton, out var isFirst);
         if (!isFirst)
@@ -122,6 +148,10 @@ public partial class App : Application
             Shutdown();
             return;
         }
+
+        // Stale private copies of our folder inside other apps' containers are
+        // what agents launched from those apps run against; retire them.
+        if (string.IsNullOrEmpty(instance)) _ = Task.Run(ContainerShadows.Heal);
 
         // A release the previous run downloaded but never restarted into
         // (crash, logoff, power) is finished first — we come back as it.
@@ -676,7 +706,10 @@ public partial class App : Application
         var exe = Environment.ProcessPath!;
         var text =
             "# Claude Code (all projects):\n" +
-            $"claude mcp add --scope user --transport stdio esgee -- \"{exe}\" --mcp\n\n" +
+            // Bare `mcp`, no `--`: Windows PowerShell strips `--` (even quoted)
+            // before claude sees it, so the dashed form fails there with
+            // "unknown option '--mcp'". This form works in pwsh, cmd and bash.
+            $"claude mcp add --scope user --transport stdio esgee \"{exe}\" mcp\n\n" +
             "# Codex: add to ~/.codex/config.toml\n" +
             "[mcp_servers.esgee]\n" +
             $"command = '{exe}'\n" +
