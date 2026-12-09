@@ -64,29 +64,27 @@ enum Log {
         guard let data = "\(clock.string(from: Date())) \(level) \(msg)\n"
             .data(using: .utf8) else { return }
 
-        do {
-            let fm = FileManager.default
-            let path = fileURL.path
+        // Logging must never take the app down: every step below fails quietly.
+        let fm = FileManager.default
+        let path = fileURL.path
 
-            // Roll before the write so a single line never splits files.
-            if let attrs = try? fm.attributesOfItem(atPath: path),
-               let size = attrs[.size] as? UInt64, size > maxBytes {
-                let rolled = fileURL.deletingLastPathComponent()
-                    .appendingPathComponent("esgee.log.1")
-                try? fm.removeItem(at: rolled)
-                try? fm.moveItem(at: fileURL, to: rolled)
-            }
-
-            if !fm.fileExists(atPath: path) {
-                fm.createFile(atPath: path, contents: nil)
-            }
-
-            let handle = try FileHandle(forWritingTo: fileURL)
-            defer { try? handle.close() }
-            try handle.seekToEnd()
-            try handle.write(contentsOf: data)
-        } catch {
-            // Logging must never take the app down.
+        // Roll before the write so a single line never splits files.
+        if let attrs = try? fm.attributesOfItem(atPath: path),
+           let size = attrs[.size] as? UInt64, size > maxBytes {
+            let rolled = fileURL.deletingLastPathComponent()
+                .appendingPathComponent("esgee.log.1")
+            try? fm.removeItem(at: rolled)
+            try? fm.moveItem(at: fileURL, to: rolled)
         }
+
+        // O_APPEND, not seek-then-write: esgee-node (the bundled MCP server
+        // agents launch) logs to this same file from its own process, and a
+        // seek followed by a write would overwrite any line it appended in
+        // between. O_APPEND puts each write at the end atomically — the way
+        // the C# Log appends.
+        let fd = open(path, O_WRONLY | O_APPEND | O_CREAT, 0o644)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        _ = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
     }
 }

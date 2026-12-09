@@ -60,6 +60,18 @@ targets:
         MARKETING_VERSION: "0.0.0"
         CURRENT_PROJECT_VERSION: "0"
         GENERATE_INFOPLIST_FILE: NO
+        # The "Bundle esgee-node" phase below reads ../src and runs the .NET
+        # SDK; Xcode's user-script sandbox would deny both.
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+    # esgee-node — the C# headless node — inside the bundle at
+    # Contents/Helpers: on a Mac it is the MCP server agents launch and the
+    # code behind "Connect my agents" (docs/INTEGRATIONS.md "Macs"). Runs
+    # every build (dotnet publish is incremental) so the helper never goes
+    # stale; skipped with a warning where there's no .NET SDK.
+    postBuildScripts:
+      - name: Bundle esgee-node
+        script: /bin/bash "$SRCROOT/Scripts/bundle-esgee-node.sh"
+        basedOnDependencyAnalysis: false
     info:
       path: Resources/Info.plist
       properties:

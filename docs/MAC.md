@@ -82,7 +82,10 @@ Ui/        ShelfPanel, ShotCardView, ShotPasteboard, ArchiveWindow
            (+ ArchiveGridView), Theme
 App/       main, AppDelegate, MenuBarController (also owns the Sparkle
            updater wiring — there is no separate Updater file; BLACKBOOK's
-           Sparkle-removal instructions point there), Settings, Log
+           Sparkle-removal instructions point there), Settings, Log,
+           AgentLink (runs the bundled esgee-node for "Connect my agents")
+Scripts/   bundle-esgee-node.sh (Xcode post-build phase) +
+           esgee-node.entitlements
 ```
 
 ## Capture
@@ -270,6 +273,72 @@ section used to call for is done.
 window, discovers the same candidates, and adopts the token the same way.
 Pairing a Mac to a Windows box must work in both directions on day one — it
 is the proof that the mesh is genuinely cross-platform.
+
+## Agents (MCP via the bundled esgee-node)
+
+The Mac app does not port the MCP server or `AgentSetup` to Swift. It
+bundles the C# headless node, which already has both (`esgee-node mcp`,
+`esgee-node agents`), as a helper binary, and the menu item drives it. User
+guide: docs/INTEGRATIONS.md "Macs".
+
+- **Where:** `esgee.app/Contents/Helpers/esgee-node` +
+  `libe_sqlite3.dylib`. Agents launch `<that path> mcp`, with no flags. .NET's
+  LocalApplicationData on macOS *is* `~/Library/Application Support`, so the
+  node reads the app's settings.json (archive root, PeerToken) and appends to
+  its esgee.log. That is why `Log.swift` writes with `O_APPEND` now: two
+  processes, one file.
+- **Menu:** `AgentLink.run(.status|.connect|.disconnect)` runs
+  `esgee-node agents <verb> --json` off the main thread and decodes its
+  one-line answer. `AppDelegate` owns the toggle (`AgentsConnected` /
+  `AgentsConfigured` in settings.json, the same keys as Windows), the
+  one-time default for release builds, the 20 s self-repair after launch, and
+  a throttled status refresh when the menu opens.
+- **Identity and safety:** the node opens `~/esgee/index.db` read-only and
+  takes the name the app answers to on `/ping` (the app uses
+  `ProcessInfo.hostName`; .NET's `MachineName` on a Mac is the DHCP name,
+  typically "Mac"). The Tailscale CLI is looked for in `/usr/local/bin`,
+  `/opt/homebrew/bin`, and inside `Tailscale.app`, because a GUI-launched
+  PATH has none of them.
+
+### Building the helper (`mac/Scripts/bundle-esgee-node.sh`)
+
+A post-build Run Script phase publishes `src/Esgee.Node` self-contained
+single-file for `osx-arm64` (`osx-x64` on Intel builds) and signs it into
+the bundle before Xcode signs the app. Each line of the script exists
+because the simpler version failed on blackbook:
+
+- **Needs a .NET 10 SDK** at build time (PATH, `/usr/local/share/dotnet`,
+  `~/.dotnet`, or Homebrew). Without one, the phase warns and the app builds
+  without the helper; the menu item is then disabled.
+- **`env -i`**: Xcode exports hundreds of build settings, and MSBuild reads
+  environment variables as properties case-insensitively, so `TARGETNAME`,
+  `PRODUCT_NAME` and the rest leaked into the publish and broke it. The phase
+  runs `dotnet` with a clean environment.
+- **`pwd -P`**: `$SRCROOT/../src` through `/tmp`'s symlink confused NuGet's
+  project graph (missing package references). The script resolves the path
+  first.
+- **Microsoft runtime packs, not Homebrew's**: Homebrew's source-built SDK
+  links its runtime against `/opt/homebrew/opt/brotli`. That library is
+  missing on other Macs and refused under hardened runtime ("different Team
+  IDs"). `-p:NetCoreTargetingPackRoot=<empty dir>` forces the packs from NuGet
+  (`AllowMissingPrunePackageData` silences NETSDK1226). An `otool -L` check fails
+  the build if anything outside `/usr/lib` and `/System` is linked.
+- **Not compressed**: `EnableCompressionInSingleFile` produced intermittent
+  `AccessViolationException`s in `Task.TrySetResult` while reading child-process
+  pipes. That happened in 8 of 35 `agents connect` runs, with Microsoft's
+  runtime and Homebrew's, hardened or not. Uncompressed, it happened in 0 of
+  90. The helper is ~83 MB, and the app ~86 MB. Trimming could
+  shrink it, but needs source-generated JSON throughout first.
+- **Entitlements** (`esgee-node.entitlements`, hardened runtime):
+  `cs.allow-jit` (CoreCLR cannot start without it) and
+  `cs.disable-library-validation` (an ad-hoc-signed helper cannot otherwise
+  load `libe_sqlite3.dylib`). With a real team identity the dylib carries
+  the same Team ID. Library validation could be turned back on there, but
+  that is untested.
+- Signing uses Xcode's `EXPANDED_CODE_SIGN_IDENTITY` (ad hoc `-` for local
+  builds), with `--timestamp` only for Release builds signed by a real identity.
+  The phase sets `ENABLE_USER_SCRIPT_SANDBOXING = NO` because it reads
+  `../src`.
 
 ## Distribution
 

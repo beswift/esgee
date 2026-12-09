@@ -8,6 +8,11 @@ enum AppInfo {
     static let version: String =
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
 
+    /// A CI-stamped release, not a local build — the Mac's analogue of a
+    /// Velopack-managed install on Windows, which is what one-time defaults
+    /// ("Connect my agents" on) key off. Dev builds never take them.
+    static var isRelease: Bool { version != "0.0.0" }
+
     /// Hostname sans ".local" — the closest analogue of Windows'
     /// Environment.MachineName, and the shape tailnet node names take.
     static let machineName: String = {
@@ -129,6 +134,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menuBar = MenuBarController(app: self, settings: settings,
                                     hotkeys: hotkeys, screenAccess: screenAccess)
+
+        startAgents()
 
         Log.info("esgee v\(AppInfo.version) up; archiving to \(store.root.path)")
     }
@@ -354,6 +361,89 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { _ = await self.ensureServer() }
         menuBar?.peersChanged() // next menu open recounts the fleet
         archive?.refreshMachineSwitcher() // an open window gains the switcher now
+    }
+
+    // ---- agents ("Connect my agents") -------------------------------------------
+
+    /// Last answer from the bundled esgee-node (AgentLink); the menu's status
+    /// line. nil until the first check lands.
+    private(set) var agentsResult: AgentLink.Result?
+    private(set) var agentsBusy = false
+    private var agentsCheckedAt = Date.distantPast
+
+    /// Same lifecycle as the Windows tray toggle: a release build turns it on
+    /// once by default (the AgentsConfigured guard makes "off" stick), and
+    /// while it's on, 20 s after every start esgee quietly puts back whatever
+    /// an update, a reinstall or another tool knocked out. Late and off the
+    /// main actor on purpose: it can spawn the claude CLI, and launch is
+    /// for the capture path.
+    private func startAgents() {
+        if AppInfo.isRelease && !settings.current.agentsConfigured && AgentLink.helper != nil {
+            settings.update {
+                $0.agentsConnected = true
+                $0.agentsConfigured = true
+            }
+            Log.info("agents: connecting by default (first start of a release with Connect my agents)")
+        }
+        guard settings.current.agentsConnected else { return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(20))
+            await self?.runAgents(.connect, announce: false)
+        }
+    }
+
+    /// The menu toggle. The user's choice from here on: no default ever
+    /// overrides it.
+    func setAgentsConnected(_ on: Bool) {
+        settings.update {
+            $0.agentsConnected = on
+            $0.agentsConfigured = true
+        }
+        Task { await self.runAgents(on ? .connect : .disconnect, announce: true) }
+    }
+
+    /// Menu opening: re-read the registrations (read-only, throttled) so the
+    /// status line tracks edits made behind esgee's back.
+    func refreshAgentsStatus() {
+        guard settings.current.agentsConnected, !agentsBusy,
+              Date().timeIntervalSince(agentsCheckedAt) > 15 else { return }
+        Task { await self.runAgents(.status, announce: false) }
+    }
+
+    private func runAgents(_ verb: AgentLink.Verb, announce: Bool) async {
+        agentsBusy = true
+        agentsCheckedAt = Date()
+        menuBar?.agentsChanged()
+        let result = await Task.detached { AgentLink.run(verb) }.value
+        agentsBusy = false
+        agentsResult = result
+        agentsCheckedAt = Date()
+        menuBar?.agentsChanged()
+        if verb != .status || !result.ok {
+            Log.info("agents: \(verb.rawValue) -> \(result.summary)" +
+                     (result.changed ? " (changed)" : ""))
+        }
+
+        // Clicks get an answer; the startup repair and menu refreshes stay
+        // silent (the status line carries their result).
+        guard announce else { return }
+        let alert = NSAlert()
+        if verb == .connect {
+            let any = result.reports.contains { $0.state == "connected" && $0.agent != "esgee skill" }
+            alert.messageText = !result.ok ? "esgee couldn't connect your agents"
+                : any ? "Agents connected" : "No agents to connect yet"
+            alert.informativeText = !result.ok ? result.details
+                : any ? "\(result.summary)\n\nNew Claude Code and Codex sessions on this Mac " +
+                        "have esgee's tools: your latest captures and screen-text search " +
+                        "across every machine."
+                : "\(result.summary). Install Claude Code or Codex and esgee connects " +
+                  "it at its next start."
+        } else {
+            alert.messageText = result.ok ? "Agents disconnected" : "esgee couldn't disconnect your agents"
+            alert.informativeText = result.details
+        }
+        NSApp.activate()
+        alert.runModal()
     }
 
     /// 24 random bytes as uppercase hex — same mint as Windows, so tokens are

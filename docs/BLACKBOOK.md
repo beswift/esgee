@@ -25,6 +25,12 @@ tooling installed. The normal flow, GitHub Desktop or CLI alike:
    only to new processes). Signed with a real team identity, both grants
    persist across rebuilds.
 
+The build also publishes the C# `esgee-node` into
+`esgee.app/Contents/Helpers` for "Connect my agents" (docs/MAC.md
+"Agents"). That needs the **.NET 10 SDK** installed (`brew install dotnet`
+or Microsoft's pkg). Without it the build still succeeds with a warning, and
+the menu item is disabled. The helper adds ~83 MB to the app.
+
 The project stays *generated*: `mac/project.yml` is the source of truth.
 Editing targets/settings means editing project.yml, running
 `xcodegen generate` in `mac/`, and committing both — never hand-editing the

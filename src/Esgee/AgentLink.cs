@@ -19,24 +19,5 @@ internal static class AgentLink
     }
 
     /// <summary>One tray line: "connected: Claude Code, Codex" or the first problem.</summary>
-    public static string Summary(IReadOnlyList<AgentReport> reports)
-    {
-        var problem = reports.FirstOrDefault(r => !r.Ok && r.Agent != AgentSetup.Skill)
-                      ?? reports.FirstOrDefault(r => !r.Ok);
-        if (problem is not null)
-            return $"⚠ {problem.Agent}: {problem.State switch
-            {
-                AgentState.Off => "not connected",
-                AgentState.Stale => "points at another esgee",
-                AgentState.Foreign => "left alone (yours)",
-                _ => "failed (see tooltip)",
-            }}";
-
-        var connected = reports
-            .Where(r => r.State == AgentState.Connected && r.Agent != AgentSetup.Skill)
-            .Select(r => r.Agent).ToList();
-        return connected.Count == 0
-            ? "no Claude Code or Codex on this PC yet"
-            : $"✓ connected: {string.Join(", ", connected)}";
-    }
+    public static string Summary(IReadOnlyList<AgentReport> reports) => AgentSetup.Summary(reports);
 }

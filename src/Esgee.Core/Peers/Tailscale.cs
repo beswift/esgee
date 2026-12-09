@@ -107,11 +107,34 @@ public static class Tailscale
         return host is null || ip is null ? null : new TailnetNode(host, ip, online, self);
     }
 
+    /// <summary>Where the CLI lives on a Mac when it isn't on PATH — an agent
+    /// launched by the Claude desktop app, or esgee-node started by the Mac
+    /// app, gets launchd's bare PATH. Same list the Swift app's Tailnet.cliPath
+    /// walks: standalone install, Homebrew, and the App Store bundle (whose
+    /// binary doubles as the CLI).</summary>
+    private static readonly string[] MacCliHomes =
+    [
+        "/usr/local/bin/tailscale",
+        "/opt/homebrew/bin/tailscale",
+        "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+    ];
+
+    /// <summary>"tailscale" (PATH lookup by Process.Start) everywhere but
+    /// macOS, where PATH is searched here first and then the usual homes.</summary>
+    private static string CliPath()
+    {
+        if (!OperatingSystem.IsMacOS()) return "tailscale";
+        var onPath = (Environment.GetEnvironmentVariable("PATH") ?? "")
+            .Split(':', StringSplitOptions.RemoveEmptyEntries)
+            .Select(dir => Path.Combine(dir, "tailscale"));
+        return onPath.Concat(MacCliHomes).FirstOrDefault(File.Exists) ?? "tailscale";
+    }
+
     private static string? Run(string args)
     {
         try
         {
-            using var p = Process.Start(new ProcessStartInfo("tailscale", args)
+            using var p = Process.Start(new ProcessStartInfo(CliPath(), args)
             {
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
