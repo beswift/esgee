@@ -81,6 +81,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The ignore hook must exist before anything can write the
         // pasteboard, or a copy would loop back in as a fresh capture.
         watcher = ClipboardWatcher()
+        // Seed with the newest shots: the pasteboard outlives esgee, so an
+        // image a previous instance archived can come back through a
+        // dictation tool's save/restore after the in-memory set is gone.
+        // recent() is newest-first; reversed so eviction drops oldest first.
+        for shot in store.recent(limit: 16).reversed() where !shot.isVideo {
+            watcher.noteKnownContent(shot.sha256)
+        }
         let beforePasteboardWrite: @MainActor () -> Void = { [weak self] in
             self?.watcher?.ignoreNextChange()
         }

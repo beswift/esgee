@@ -305,6 +305,24 @@ even when stdin is redirected — read `Console.OpenStandardInput()` instead
 test instance can briefly own the foreground through its message-only hotkey
 window, so window-context tests need a real app in front.
 
+### Clipboard save/restore tools (both platforms)
+
+Dictation tools and clipboard managers save the clipboard, put their own
+text on it, paste, then **restore** what was there. Wispr Flow does this on
+every insertion. If the saved content was an image, the restore re-publishes
+the same bytes as a brand-new clipboard change, seconds or hours after the
+original copy. It strips private formats too, so a marker format can't spot
+it. Nor can a time window: the restore lands after a dictation of any length.
+Both watchers therefore drop any image whose SHA-256 is in a 64-entry known
+set. The set holds every accepted image, esgee's own clipboard writes, and
+the 16 newest shots seeded at launch. Entries are evicted oldest-first, never
+by age. Windows got this in August 2026 ("Repeat Last Region fires when I
+release Ctrl+Win" was really this). The Mac only got it in December 2026: by
+then 246 of blackbook's 693 captures were restore echoes or other re-copies.
+217 of them landed within 2.5 s of a Wispr paste, against 1 of the 447
+first-of-their-hash captures. The drop logs `clipboard: ignoring image esgee
+already captured (re-published or echoed)` on both platforms.
+
 ## Known gaps
 
 - Shelf/overlay anchor to the primary display work area; multi-monitor
