@@ -665,16 +665,24 @@ struct FrozenDisplay {
 
 /// Rides whatever already puts an image on the pasteboard (⌘⇧⌃4 above all).
 /// NSPasteboard has no change notification — poll changeCount every 500 ms.
-/// Reads .png data first, falls back to .tiff re-encoded as PNG. Dedupes by
-/// content hash within 3 s (one copy can bump changeCount more than once).
+/// Reads .png data first, falls back to .tiff re-encoded as PNG. Drops any
+/// image whose SHA-256 is in a 64-entry known set (oldest evicted first, no
+/// time expiry) — same as the Windows watcher. Dictation tools (Wispr Flow)
+/// save/restore the pasteboard on every insertion, and the restore must not
+/// become a capture minutes later. Logs "clipboard: ignoring image esgee
+/// already captured (re-published or echoed)" when it drops one.
 @MainActor final class ClipboardWatcher {
     var onImage: (@MainActor (Data, PixelSize, Date) -> Void)?
-    init()                                 // starts polling immediately
+    init(pasteboard: NSPasteboard = .general) // starts polling immediately
     /// Call immediately BEFORE esgee writes the pasteboard. Window-based
     /// (750 ms), deliberately not consumed on first hit: one write can bump
     /// changeCount several times, and a bare flag turned the second bump
-    /// into a phantom duplicate capture on Windows.
+    /// into a phantom duplicate capture on Windows. A change inside the
+    /// window is not captured, but its .png hash joins the known set.
     func ignoreNextChange()
+    /// Every accepted image is noted automatically; AppDelegate seeds the
+    /// 16 newest non-video shots at launch (the pasteboard outlives esgee).
+    func noteKnownContent(_ sha256: String)
     func stop()
 }
 
