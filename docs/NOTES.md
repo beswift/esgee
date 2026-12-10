@@ -305,6 +305,39 @@ even when stdin is redirected — read `Console.OpenStandardInput()` instead
 test instance can briefly own the foreground through its message-only hotkey
 window, so window-context tests need a real app in front.
 
+### Launched inside another app's container
+
+The Claude desktop app is MSIX-packaged. The Claude Code processes it starts
+carry **no** package identity (`GetCurrentPackageFullName` → 15700), yet they
+— and everything they spawn, including an agent's `esgee mcp` — still run
+under the package's file-system virtualization: anything in
+`%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Local\esgee\` is merged
+**over** the real `%LOCALAPPDATA%\esgee\`. With no such folder, those
+processes read and write the real files (log appends land in the real log).
+With one, they see whatever it holds.
+
+2026-11-28, alphalfa: that folder held a whole stale install (August
+`current\`, `Update.exe`, a test `settings.json` pointing at
+`build\tmp\client-archive` with peers off) left by container-run testing.
+Registering the MCP server (`claude mcp add` + its health check) ran esgee
+through that view: the **old shadow binary** still auto-applied updates at
+launch, so it applied v0.3.5, Velopack's apply **force-stopped the real
+resident**, and the post-update hook relaunched a resident inside the
+container — archiving to the test folder, off the mesh, until restarted by
+hand. Every agent MCP server meanwhile served the test archive.
+
+Defenses, all cheap:
+- The real resident retires any shadow at startup (`ContainerShadows.Heal`,
+  logged as `container shadows:`), keeping it under
+  `%LOCALAPPDATA%\esgee\container-shadows\`.
+- The post-update relaunch goes through `explorer.exe`, which hands it to the
+  running shell — outside any container — like `StartResidentDetached`.
+- A process that *does* carry a package identity never becomes the resident
+  or opens the archive itself; it hands off to the shell / the resident.
+- Verifying from an agent shell on Windows: assume this view. Read the real
+  log via a scheduled task (`schtasks /create … /tr <a .cmd>`), and start the
+  resident with `explorer.exe "<exe>"`, never as a child.
+
 ## Known gaps
 
 - Shelf/overlay anchor to the primary display work area; multi-monitor

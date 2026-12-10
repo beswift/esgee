@@ -60,9 +60,14 @@ pulled into the local peer cache so every path an agent sees is a real file.
 
 Setup — tray → **Project ▸ Copy agent setup (MCP)** copies both of these:
 
+```powershell
+claude mcp add --scope user --transport stdio esgee "$env:LOCALAPPDATA\esgee\current\esgee.exe" mcp
 ```
-claude mcp add --scope user --transport stdio esgee -- "%LOCALAPPDATA%\esgee\current\esgee.exe" --mcp
-```
+
+The verb is a bare `mcp` on purpose: Windows PowerShell strips a `--`
+separator (even quoted) before `claude` sees it, so the familiar
+`-- "<exe>" --mcp` form fails there with `unknown option '--mcp'`. esgee
+accepts its verbs with or without dashes.
 
 ```toml
 # ~/.codex/config.toml
