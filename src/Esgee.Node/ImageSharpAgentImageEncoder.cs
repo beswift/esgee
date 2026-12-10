@@ -1,6 +1,7 @@
 using Esgee.Mcp;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.Formats.Jpeg;
+using SixLabors.ImageSharp.Formats.Png;
 using SixLabors.ImageSharp.Processing;
 
 namespace Esgee.Node;
@@ -32,5 +33,24 @@ internal sealed class ImageSharpAgentImageEncoder : IAgentImageEncoder
         using var ms = new MemoryStream();
         image.Save(ms, new JpegEncoder { Quality = 90, SkipMetadata = true });
         return (ms.ToArray(), "image/jpeg");
+    }
+
+    /// <summary>show_on_shelf's hand-off (to another machine's shelf, since a
+    /// node has none): a PNG goes through byte-for-byte, like the WPF encoder;
+    /// anything else ImageSharp reads is upright-rotated and re-encoded.</summary>
+    public (byte[] Png, int Width, int Height) ToPng(string path)
+    {
+        var bytes = File.ReadAllBytes(path);
+        if (Image.DetectFormat(bytes) is PngFormat)
+        {
+            var info = Image.Identify(bytes);
+            return (bytes, info.Width, info.Height);
+        }
+
+        using var image = Image.Load(bytes);
+        image.Mutate(x => x.AutoOrient());
+        using var ms = new MemoryStream();
+        image.Save(ms, new PngEncoder());
+        return (ms.ToArray(), image.Width, image.Height);
     }
 }

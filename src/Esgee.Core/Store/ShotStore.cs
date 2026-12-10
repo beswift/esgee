@@ -109,7 +109,7 @@ public sealed partial class ShotStore : IDisposable
     /// the clipboard echo of esgee's own capture can slip past the watcher's
     /// time-window guard on a slow machine, and content identity is the one
     /// dedup signal that can't mistime.</summary>
-    public Shot Add(byte[] png, int width, int height, DateTimeOffset takenAt)
+    public Shot Add(byte[] png, int width, int height, DateTimeOffset takenAt, string origin = "")
     {
         var sha = Convert.ToHexString(SHA256.HashData(png));
 
@@ -129,8 +129,8 @@ public sealed partial class ShotStore : IDisposable
 
             using var cmd = _db.CreateCommand();
             cmd.CommandText = """
-                INSERT INTO shots (path, taken_at, width, height, sha256)
-                VALUES ($p, $t, $w, $h, $s);
+                INSERT INTO shots (path, taken_at, width, height, sha256, origin)
+                VALUES ($p, $t, $w, $h, $s, $o);
                 SELECT last_insert_rowid();
                 """;
             cmd.Parameters.AddWithValue("$p", path);
@@ -138,9 +138,10 @@ public sealed partial class ShotStore : IDisposable
             cmd.Parameters.AddWithValue("$w", width);
             cmd.Parameters.AddWithValue("$h", height);
             cmd.Parameters.AddWithValue("$s", sha);
+            cmd.Parameters.AddWithValue("$o", origin);
             var id = (long)(cmd.ExecuteScalar() ?? 0L);
 
-            return new Shot(id, path, takenAt, width, height, sha);
+            return new Shot(id, path, takenAt, width, height, sha, Origin: origin);
         }
     }
 

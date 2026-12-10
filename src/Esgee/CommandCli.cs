@@ -42,10 +42,18 @@ internal static partial class CommandCli
         {
             case "capture":
             {
-                var mode = args.Skip(1).FirstOrDefault(a => !a.StartsWith('-')) ?? "region";
+                var positional = args.Skip(1).Where(a => !a.StartsWith('-')).ToList();
+                var mode = positional.FirstOrDefault() ?? "region";
                 if (App.NormalizeCaptureMode(mode) is not { } normalized)
-                    return Fail($"unknown capture mode '{mode}' (region|screen|last|timer)");
+                    return Fail($"unknown capture mode '{mode}' (region|screen|last|timer|window)");
                 var wait = args.Any(a => a.TrimStart('-').Equals("wait", StringComparison.OrdinalIgnoreCase));
+                if (normalized == "window")
+                {
+                    // esgee --capture window "Visual Studio Code" [--wait]
+                    var target = string.Join(' ', positional.Skip(1));
+                    if (target.Length == 0) return Fail("usage: esgee --capture window <title or app> [--wait]");
+                    return Send($"capture window{(wait ? " wait" : "")} {Uri.EscapeDataString(target)}");
+                }
                 return Send($"capture {normalized}{(wait ? " wait" : "")}");
             }
             case "record":
@@ -95,7 +103,7 @@ internal static partial class CommandCli
                 new WpfAgentImageEncoder(),
                 // Never auto-start from an agent's process tree (see
                 // CommandChannel.StartResidentDetached); a clear error is better.
-                capture: mode => CommandChannel.SendAsync($"capture {mode} wait",
+                resident: line => CommandChannel.SendAsync(line,
                     TimeSpan.FromMilliseconds(800), TimeSpan.FromMinutes(4)),
                 extraTools: ProjectHub.McpTools(store, $"mcp:{Environment.ProcessId}"));
             Task.Run(() => server.RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput()))

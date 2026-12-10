@@ -105,6 +105,21 @@ internal static partial class Win32
     public const int DWMWA_CLOAKED = 14;
     public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
 
+    /// <summary>Renders a window into a DC whether or not it's covered.
+    /// PW_RENDERFULLCONTENT (Win 8.1+) asks DWM for the composed content, so
+    /// GPU-drawn apps (browsers, Electron, terminals) come out instead of black.</summary>
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
+
+    public const uint PW_RENDERFULLCONTENT = 0x2;
+
+    [LibraryImport("user32.dll")]
+    public static partial uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+
+    [LibraryImport("user32.dll", EntryPoint = "GetWindowTextW", StringMarshalling = StringMarshalling.Utf16)]
+    public static partial int GetWindowText(IntPtr hwnd, [Out] char[] text, int maxCount);
+
     public delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lparam);
 
     // Classic DllImport: LibraryImport can't marshal delegate callbacks.

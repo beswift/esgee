@@ -287,7 +287,7 @@ internal static class Program
         try
         {
             using var store = new ShotStore(settings.ArchiveRoot);
-            var server = new McpServer(new Mesh(store, settings), new ImageSharpAgentImageEncoder(), capture: null);
+            var server = new McpServer(new Mesh(store, settings), new ImageSharpAgentImageEncoder(), resident: null);
             server.RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput()).GetAwaiter().GetResult();
             return 0;
         }

@@ -93,7 +93,11 @@ networking setups), never `0.0.0.0`, so only devices already admitted to
 your WireGuard-encrypted tailnet can even connect. Authorization is a shared
 secret: every request must carry the `X-Esgee-Token` header matching
 `PeerToken` (generated on first enable, compared in constant time), so a
-stray tailnet device without the token gets nothing but 401s.
+stray tailnet device without the token gets nothing but 401s. The token
+grants reading and pushing captures, never triggering one: `POST /capture`
+additionally needs the per-machine `AgentRemoteCapture` switch (tray → Peers →
+*Let agents capture this screen*, off by default), answers 403 without it, and
+can't open an overlay (docs/INTEGRATIONS.md "Two-way").
 
 HTTPS is deliberately absent: the tailnet link is already
 WireGuard-encrypted end to end, so TLS would add certificate management for
@@ -127,14 +131,19 @@ contract a second implementation writes against:
 GET  /ping          {app, version, proto, machine, captures, capabilities}
                     Windows answers capabilities: ["peer", "record"]; a peer
                     that omits the field is proto 1 and implicitly ["peer"]
-GET  /recent?n=     newest captures (metadata list)
-GET  /search?q=     FTS5 search, same quoting rules as the archive window
+GET  /recent?n=     newest captures (metadata list); &since=<id>&wait=<s>
+                    long-polls for newer rows (agents' wait_for_capture)
+GET  /search?q=     FTS5 search, same quoting rules as the archive window;
+                    &app= &window= &since= &until= filter (window context)
 GET  /meta/{id}     one capture, including ocr_text + ocr_engine_version
 GET  /thumb/{id}    pre-scaled JPEG for grid tiles
 GET  /file/{id}     the original PNG/MP4; ?alt=gif / ?alt=thumb fetch a
                     recording's sibling GIF / preview frame
 POST /ingest        multipart/form-data: "meta" JSON sidecar + "file" bytes
                     (+ optional "gif"/"thumb" parts for recordings)
+POST /capture       {mode, window?}: an agent elsewhere takes a screenshot of
+                    this machine — only while the user's "Let agents capture
+                    this screen" switch is on, never region/timer
 POST /pair          {pin, machine} → {token, machine}. PIN-authenticated (the
                     one tokenless route); answers only while a pairing window
                     is open on the serving machine. With NO window open the

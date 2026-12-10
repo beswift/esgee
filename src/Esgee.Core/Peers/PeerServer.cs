@@ -33,8 +33,34 @@ public sealed class PeerServer : IDisposable
 
     // What this implementation serves (docs/PROTOCOL.md "Capability
     // negotiation"): the peer routes, over an archive that may hold
-    // recordings. No share or annotate routes here yet.
-    private static readonly string[] Capabilities = ["peer", "record", "projects"];
+    // recordings, plus the agent routes. "shelf" and "capture" depend on the
+    // desk (a resident, not the node) and on the user's switch, so the list is
+    // computed per /ping. No share or annotate routes here.
+    private static readonly string[] BaseCapabilities =
+        ["peer", "record", "projects", PeerProtocol.CapWait, PeerProtocol.CapFilters];
+
+    private string[] Capabilities()
+    {
+        if (Desk is not { } desk) return BaseCapabilities;
+        return desk.RemoteCaptureAllowed
+            ? [.. BaseCapabilities, PeerProtocol.CapShelf, PeerProtocol.CapCapture]
+            : [.. BaseCapabilities, PeerProtocol.CapShelf];
+    }
+
+    // Long-poll bounds for /recent?since=&wait=. A waiting request holds one
+    // connection and polls MAX(id) — a single b-tree seek — four times a second.
+    private const int MaxWaitSeconds = 60;
+    private static readonly TimeSpan WaitPoll = TimeSpan.FromMilliseconds(250);
+
+    private volatile IPeerDesk? _desk;
+
+    /// <summary>The resident's screen and shelf, lent to agents on other
+    /// machines. Null on the node and in --serve: no capture, no shelf.</summary>
+    public IPeerDesk? Desk
+    {
+        get => _desk;
+        set => _desk = value;
+    }
 
     // Non-null only while a pairing window is open — the sole time POST /pair
     // is routed at all (closed, it falls through the token gate like any
@@ -202,36 +228,58 @@ public sealed class PeerServer : IDisposable
             Log.Info($"peers: /ping from {remote}");
             await WriteJsonAsync(stream, 200, new PingDto(
                 "esgee", AppVersion.Current, PeerProtocol.Version,
-                AppIdentity.Machine, _store.Count(), Capabilities));
+                AppIdentity.Machine, _store.Count(), Capabilities()));
             return;
         }
 
         if (req.Method == "GET" && path == "/recent")
         {
             var n = Math.Clamp(req.QueryInt("n") ?? 200, 1, 1000);
+            if (long.TryParse(req.Query("since"), out var since))
+            {
+                await HandleRecentSinceAsync(stream, req, remote, since, n);
+                return;
+            }
             var shots = _store.Recent(n);
             Log.Info($"peers: /recent n={n} -> {shots.Count} from {remote}");
-            await WriteJsonAsync(stream, 200, shots.Select(ToDto).ToList());
+            await WriteJsonAsync(stream, 200, ToDtos(shots));
             return;
         }
 
         if (req.Method == "GET" && path == "/search")
         {
             var q = req.Query("q") ?? "";
+            var n = Math.Clamp(req.QueryInt("n") ?? 200, 1, 200);
             List<Shot> shots;
+            ShotQuery? filter = null;
             try
             {
-                shots = q.Trim().Length == 0
-                    ? _store.Recent(200)
-                    : _store.Search(ShotStore.FtsQuery(q), 200);
+                filter = new ShotQuery
+                {
+                    Text = q,
+                    App = req.Query("app"),
+                    Window = req.Query("window"),
+                    Since = ParseInstant(req.Query("since")),
+                    Until = ParseInstant(req.Query("until")),
+                };
+                shots = filter.IsEmpty ? _store.Recent(n)
+                    : filter.HasContextFilter || filter.Since is not null || filter.Until is not null
+                        ? _store.Query(filter, n)
+                        : _store.Search(ShotStore.FtsQuery(q), n);
             }
             catch (Exception ex)
             {
-                Log.Warn($"peers: /search \"{q}\" failed: {ex.Message}");
+                Log.Warn($"peers: /search {filter?.ToString() ?? $"\"{q}\""} failed: {ex.Message}");
                 shots = [];
             }
-            Log.Info($"peers: /search \"{q}\" -> {shots.Count} from {remote}");
-            await WriteJsonAsync(stream, 200, shots.Select(ToDto).ToList());
+            Log.Info($"peers: /search {filter?.ToString() ?? $"\"{q}\""} -> {shots.Count} from {remote}");
+            await WriteJsonAsync(stream, 200, ToDtos(shots));
+            return;
+        }
+
+        if (req.Method == "POST" && path == "/capture" && Desk is { } desk)
+        {
+            await HandleCaptureAsync(stream, req, remote, desk);
             return;
         }
 
@@ -244,7 +292,7 @@ public sealed class PeerServer : IDisposable
             }
             var (_, text, engine) = _store.GetOcr(shot.Id);
             Log.Info($"peers: /meta/{metaId} from {remote}");
-            await WriteJsonAsync(stream, 200, ToDto(shot) with
+            await WriteJsonAsync(stream, 200, ToDtos([shot])[0] with
             {
                 OcrText = text,
                 OcrEngineVersion = engine,
@@ -463,12 +511,133 @@ public sealed class PeerServer : IDisposable
             else Log.Warn($"peers: ingest from {remote} names unknown project '{meta.Project}'; kept in archive only");
         }
 
+        // Agent hand-off: the rest of the pipeline (shelf → clipboard → index)
+        // belongs to the resident. Shown even when deduplicated — handing the
+        // same image over twice is still a request to see it.
+        if (meta.Show == true)
+        {
+            if (Desk is { } desk)
+            {
+                Log.Info($"peers: agent hand-off from {meta.Origin ?? remote} ({remote}) -> shelf, shot {shot.Id}" +
+                         (string.IsNullOrWhiteSpace(meta.Note) ? "" : $" \"{meta.Note}\""));
+                try { desk.ShowOnShelf(shot, meta.Note, meta.Origin ?? remote); }
+                catch (Exception ex) { Log.Error($"peers: shelf hand-off of shot {shot.Id} failed: {ex.Message}"); }
+            }
+            else Log.Warn($"peers: ingest from {remote} asked for a shelf card but this server has no shelf; archived only");
+        }
+
         await WriteJsonAsync(stream, 200, new IngestResult(shot.Id, duplicate));
     }
 
-    private static ShotDto ToDto(Shot s) => new(
-        s.Id, s.FileName, s.TakenAt.ToString("o"), s.Width, s.Height,
-        s.Sha256, s.Kind, s.DurationMs, s.Origin, s.GifPath is not null);
+    /// <summary>GET /recent?since=&lt;id&gt;[&amp;wait=&lt;s&gt;]: rows newer than the
+    /// cursor, newest first. With wait, an empty answer is held back until a
+    /// row lands or the wait (≤ 60 s) runs out — how wait_for_capture on
+    /// another machine hears about a capture within a quarter second without
+    /// hammering the network. Polls MAX(id) rather than subscribing to the
+    /// store: the resident's captures, /ingest arrivals, and a second process
+    /// writing the same archive all show up the same way.</summary>
+    private async Task HandleRecentSinceAsync(NetworkStream stream, HttpRequest req, string remote, long since, int n)
+    {
+        var wait = TimeSpan.FromSeconds(Math.Clamp(req.QueryInt("wait") ?? 0, 0, MaxWaitSeconds));
+        var started = DateTime.UtcNow;
+        var deadline = started + wait;
+        while (_store.MaxId() <= since && DateTime.UtcNow < deadline)
+            await Task.Delay(WaitPoll, _cts.Token);
+
+        var shots = _store.After(since, n);
+        shots.Reverse(); // /recent order: newest first
+        var waited = DateTime.UtcNow - started;
+        Log.Info($"peers: /recent since={since} wait={wait.TotalSeconds:0}s -> {shots.Count}" +
+                 $"{(shots.Count > 0 ? $" (newest {shots[0].Id})" : "")} after {waited.TotalSeconds:0.0}s from {remote}");
+        await WriteJsonAsync(stream, 200, ToDtos(shots));
+    }
+
+    /// <summary>POST /capture: an agent on another machine takes a screenshot
+    /// of this one. Exists only where there is a desk (a resident), and runs
+    /// only while the user's "Let agents capture this screen" switch is on —
+    /// the token alone grants reading, never acting. Interactive modes
+    /// (region, timer) are refused: they would wait on a person who may not be
+    /// at this screen, with an overlay over everything until they came back.</summary>
+    private async Task HandleCaptureAsync(NetworkStream stream, HttpRequest req, string remote, IPeerDesk desk)
+    {
+        CaptureRequest? capture = null;
+        try { capture = JsonSerializer.Deserialize<CaptureRequest>(req.Body, PeerProtocol.Json); }
+        catch { /* 400 below */ }
+        var mode = capture?.Mode?.Trim().ToLowerInvariant();
+        var window = capture?.Window?.Trim();
+        var what = mode == "window" ? $"window \"{window}\"" : mode ?? "?";
+
+        if (!desk.RemoteCaptureAllowed)
+        {
+            Log.Warn($"peers: /capture {what} from {remote} refused — agent capture is off on this machine");
+            await WriteJsonAsync(stream, 403, new
+            {
+                error = Mesh.AgentCaptureOff(AppIdentity.Machine),
+            });
+            return;
+        }
+        if (mode is not ("screen" or "last" or "window") || (mode == "window" && string.IsNullOrEmpty(window)))
+        {
+            await WriteJsonAsync(stream, 400, new
+            {
+                error = "mode must be screen, last, or window (with a window title or app); " +
+                        "region and timer need a person at that screen and only run locally",
+            });
+            return;
+        }
+
+        Log.Info($"peers: /capture {what} from {remote}");
+        string reply;
+        try { reply = await desk.CaptureAsync(mode, mode == "window" ? window : null, remote); }
+        catch (Exception ex) { reply = "error " + ex.Message; }
+
+        if (reply.StartsWith("ok ", StringComparison.Ordinal) &&
+            long.TryParse(reply.Split(' ', 3)[1], out var id) && _store.GetById(id) is { } shot)
+        {
+            Log.Info($"peers: /capture {what} from {remote} -> shot {shot.Id} {shot.Width}x{shot.Height}");
+            await WriteJsonAsync(stream, 200, ToDtos([shot])[0]);
+            return;
+        }
+
+        var (status, error) = reply switch
+        {
+            "busy" => (409, "a capture is already in progress on " + AppIdentity.Machine),
+            "cancelled" => (409, "the capture didn't complete"),
+            // "no window matches…", "no last region…": the request can't be met as asked.
+            _ when reply.StartsWith("error no ", StringComparison.Ordinal) => (422, reply[6..]),
+            _ => (500, reply.StartsWith("error ", StringComparison.Ordinal) ? reply[6..] : reply),
+        };
+        // First sentence only: a no-match error lists open window titles, which
+        // are for the asking agent, not for the log.
+        Log.Warn($"peers: /capture {what} from {remote} failed ({status}): {error.Split(". ")[0]}");
+        await WriteJsonAsync(stream, status, new { error });
+    }
+
+    /// <summary>Listing DTOs with window context attached (one query for the
+    /// whole list). Context goes only to token holders — your own machines.</summary>
+    private List<ShotDto> ToDtos(List<Shot> shots)
+    {
+        var contexts = _store.GetContexts(shots.Select(s => s.Id).ToList());
+        return shots.Select(s =>
+        {
+            contexts.TryGetValue(s.Id, out var c);
+            return new ShotDto(
+                s.Id, s.FileName, s.TakenAt.ToString("o"), s.Width, s.Height,
+                s.Sha256, s.Kind, s.DurationMs, s.Origin, s.GifPath is not null,
+                WindowTitle: c.WindowTitle, ProcessName: c.ProcessName);
+        }).ToList();
+    }
+
+    /// <summary>Filter instants arrive as ISO 8601 (clients resolve "2h" and
+    /// "yesterday" on their own clock before asking).</summary>
+    private static DateTimeOffset? ParseInstant(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        return DateTimeOffset.TryParse(value, System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.AssumeUniversal, out var t)
+            ? t
+            : throw new ArgumentException($"bad time '{value}' (ISO 8601 expected)");
+    }
 
     private static bool TryId(string path, string prefix, out long id)
     {

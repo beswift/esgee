@@ -371,7 +371,11 @@ public partial class App : Application
 
         var server = await _serverTask;
         if (server is null) _serverTask = null; // allow retry
-        else _peerServer ??= server;
+        else
+        {
+            _peerServer ??= server;
+            _peerServer.Desk ??= new PeerDesk(this); // agents elsewhere: shelf hand-offs, gated capture
+        }
         return _peerServer;
     }
 
@@ -478,6 +482,62 @@ public partial class App : Application
         {
             Log.Error($"recording pipeline failed: {ex}");
         }
+    }
+
+    /// <summary>How long an agent's hand-off stays on the shelf: the user didn't
+    /// trigger it, so they may not be looking when it lands.</summary>
+    private static readonly TimeSpan AgentLinger = TimeSpan.FromSeconds(45);
+
+    /// <summary>
+    /// The agent capture source (MCP show_on_shelf): an image an agent handed
+    /// to the user, already saved into this archive — by the local MCP process
+    /// (`show &lt;id&gt;` on the command channel) or by /ingest from another
+    /// machine — carried through the rest of the pipeline: shelf → clipboard →
+    /// index (+ sync). Never filed into the active project: the project hook
+    /// would announce the agent's own output back to it as a new capture.
+    /// </summary>
+    private async void OnAgentShot(Shot shot, string? note, string? from = null)
+    {
+        var clipboardIntent = _clipboard.ReserveIntent();
+        try
+        {
+            // The sender, not the row: a repeat hand-off dedupes onto an older row.
+            from ??= shot.Origin;
+            var by = from.StartsWith("agent@", StringComparison.Ordinal) ? from[6..] : AppIdentity.Machine;
+            _shelf.Push(shot, AgentLinger);
+            _shelf.MarkFromAgent(shot.Id, by, note);
+            _sync?.Enqueue(shot.Id);
+            if (_ocr is { } ocr)
+                _ = Task.Run(() => { if (!_store.GetOcr(shot.Id).Done) ocr.Enqueue(shot); });
+
+            await _clipboard.CopyShotAsync(shot, "agent", clipboardIntent);
+            Log.Info($"agent: {from} handed over {shot.Width}x{shot.Height} -> {shot.Path} (id {shot.Id})" +
+                     (note is null ? "" : $" \"{note}\""));
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"agent hand-off pipeline failed: {ex}");
+        }
+    }
+
+    /// <summary>What the resident lends the peer API: its screen (gated by the
+    /// "Let agents capture this screen" switch) and its shelf.</summary>
+    private sealed class PeerDesk(App app) : IPeerDesk
+    {
+        public bool RemoteCaptureAllowed => app._settings.AgentRemoteCapture;
+
+        public async Task<string> CaptureAsync(string mode, string? window, string requestedBy)
+        {
+            Log.Info($"agent capture: {mode}{(window is null ? "" : $" \"{window}\"")} requested by {requestedBy}");
+            // Remote: never anything that waits on a person at this screen.
+            if (mode is not ("screen" or "last" or "window")) return "error only screen, last, or window can be captured remotely";
+            if (mode == "last" && app._settings.LastRegion is not { Length: 4 })
+                return "error no last region on this machine yet; use screen or window";
+            return await app.Dispatcher.InvokeAsync(() => app.CaptureForCommandAsync(mode, wait: true, window, remote: true)).Task.Unwrap();
+        }
+
+        public void ShowOnShelf(Shot shot, string? note, string from)
+            => app.Dispatcher.BeginInvoke(() => app.OnAgentShot(shot, note, from));
     }
 
     /// <summary>One dispatch for every trigger (hotkeys, hot corner) by action name.</summary>
@@ -879,10 +939,32 @@ public partial class App : Application
                 return $"ok esgee {UpdateService.CurrentVersion}";
 
             case "capture":
+            {
                 var mode = NormalizeCaptureMode(words.ElementAtOrDefault(1) ?? "region");
-                if (mode is null) return "error unknown capture mode (region|screen|last|timer)";
-                var wait = words.Skip(2).Any(w => w.Equals("wait", StringComparison.OrdinalIgnoreCase));
-                return await Dispatcher.InvokeAsync(() => CaptureForCommandAsync(mode, wait)).Task.Unwrap();
+                if (mode is null) return "error unknown capture mode (region|screen|last|timer|window)";
+                var rest = words.Skip(2).ToList();
+                var wait = rest.RemoveAll(w => w.Equals("wait", StringComparison.OrdinalIgnoreCase)) > 0;
+                string? window = null;
+                if (mode == "window")
+                {
+                    // The target is URL-escaped by clients so it stays one word.
+                    window = Uri.UnescapeDataString(string.Join(' ', rest)).Trim();
+                    if (window.Length == 0) return "error usage: capture window [wait] <title or app>";
+                }
+                return await Dispatcher.InvokeAsync(() => CaptureForCommandAsync(mode, wait, window)).Task.Unwrap();
+            }
+
+            case "show":
+            {
+                // An agent's hand-off, already saved into the archive by the
+                // MCP process (Mesh.SaveAgentImage): the rest of the pipeline.
+                if (!long.TryParse(words.ElementAtOrDefault(1), out var showId)) return "error usage: show <id> [note]";
+                var note = Uri.UnescapeDataString(string.Join(' ', words.Skip(2))).Trim();
+                var shot = await Task.Run(() => _store.GetById(showId));
+                if (shot is null) return $"error no capture {showId}";
+                await Dispatcher.InvokeAsync(() => OnAgentShot(shot, note.Length == 0 ? null : note));
+                return $"ok {shot.Id} {shot.Path}";
+            }
 
             case "record":
                 return await Dispatcher.InvokeAsync(() =>
@@ -937,6 +1019,7 @@ public partial class App : Application
         "screen" or "full" or "fullscreen" => "screen",
         "last" or "repeat" => "last",
         "timer" or "timed" or "delay" => "timer",
+        "window" or "win" or "app" => "window",
         _ => null,
     };
 
@@ -945,7 +1028,7 @@ public partial class App : Application
     /// ("ok &lt;id&gt; &lt;path&gt;") or the flow went idle without one ("cancelled" —
     /// Esc in the overlay). Instant modes never set Busy, so idle is measured
     /// generously enough to cover an ultrawide encode on a loaded machine.</summary>
-    private async Task<string> CaptureForCommandAsync(string mode, bool wait)
+    private async Task<string> CaptureForCommandAsync(string mode, bool wait, string? window = null, bool remote = false)
     {
         if (_capture is null) return "error capture unavailable";
         // Busy only covers the overlay; instant modes never set it, and region
@@ -954,7 +1037,40 @@ public partial class App : Application
         if (_capture.Busy || _commandCaptureInFlight) return "busy";
         _commandCaptureInFlight = true;
 
-        _pendingContext = Interop.WindowContext.Foreground();
+        // A window capture is its own source (WindowCapture: PrintWindow, no
+        // overlay, nothing moved). Grabbed off the UI thread — a hung target
+        // can stall PrintWindow — then handed to the pipeline like any other.
+        WindowCapture.Result? grabbed = null;
+        if (mode == "window")
+        {
+            try
+            {
+                grabbed = await Task.Run(() => WindowCapture.Capture(window!)).WaitAsync(TimeSpan.FromSeconds(15));
+            }
+            catch (TimeoutException)
+            {
+                _commandCaptureInFlight = false;
+                return "error the window didn't paint within 15 s (is it hung?)";
+            }
+            catch (Exception ex)
+            {
+                _commandCaptureInFlight = false;
+                Log.Error($"window capture '{window}' failed: {ex}");
+                return "error window capture failed: " + ex.Message.ReplaceLineEndings(" ");
+            }
+            if (grabbed.Error is not null)
+            {
+                _commandCaptureInFlight = false;
+                // The agent gets the open-window list; the log keeps only the verdict
+                // (titles can carry mail subjects, document names).
+                Log.Info($"window capture '{window}': {grabbed.Error.Split(". Open windows")[0]}");
+                return "error " + grabbed.Error;
+            }
+        }
+
+        _pendingContext = grabbed is not null
+            ? new Interop.WindowContext.Snapshot(grabbed.Title, grabbed.Process, DateTime.UtcNow)
+            : Interop.WindowContext.Foreground();
         var saved = new TaskCompletionSource<Shot>(TaskCreationOptions.RunContinuationsAsynchronously);
         void OnSaved(Shot shot) => saved.TrySetResult(shot);
         ShotSaved += OnSaved;
@@ -964,8 +1080,9 @@ public partial class App : Application
             {
                 case "region": _capture.Begin(); break;
                 case "screen": _capture.BeginFullscreen(); break;
-                case "last": _capture.BeginLastRegion(); break;
+                case "last": _capture.BeginLastRegion(interactive: !remote); break;
                 case "timer": _capture.BeginTimed(); break;
+                case "window": OnCaptured(grabbed!.Image!, toClipboard: true); break;
             }
         }
         catch
@@ -1250,16 +1367,32 @@ public partial class App : Application
         var pairHost = new Forms.ToolStripMenuItem("Pair a new machine…");
         var pairJoin = new Forms.ToolStripMenuItem("Pair with another machine…");
         var disable = new Forms.ToolStripMenuItem("Disable peers");
+        var agentCapture = new Forms.ToolStripMenuItem("Let agents capture this screen")
+        {
+            CheckOnClick = true,
+            Checked = _settings.AgentRemoteCapture,
+            ToolTipText = "Agents on your other machines may take a screenshot of this one — the whole " +
+                          "screen or one window, never a region you'd have to drag. Each capture lands on " +
+                          "this shelf. Agents running on this machine don't need this.",
+        };
 
         pairHost.Click += async (_, _) => await OpenPairNewMachineAsync();
         pairJoin.Click += (_, _) => OpenPairWithMachine();
         disable.Click += (_, _) => DisablePeers();
+        agentCapture.Click += (_, _) =>
+        {
+            _settings.AgentRemoteCapture = agentCapture.Checked;
+            _settings.Save();
+            Log.Info($"peers: agent capture from other machines {(agentCapture.Checked ? "allowed" : "off")} (tray)");
+        };
 
         root.DropDownItems.Add(state);
         root.DropDownItems.Add(detail);
         root.DropDownItems.Add(new Forms.ToolStripSeparator());
         root.DropDownItems.Add(pairHost);
         root.DropDownItems.Add(pairJoin);
+        root.DropDownItems.Add(new Forms.ToolStripSeparator());
+        root.DropDownItems.Add(agentCapture);
         root.DropDownItems.Add(new Forms.ToolStripSeparator());
         root.DropDownItems.Add(disable);
 
@@ -1278,6 +1411,7 @@ public partial class App : Application
         {
             SetStateText();
             disable.Enabled = _settings.PeersEnabled;
+            agentCapture.Checked = _settings.AgentRemoteCapture;
 
             var serving = _peerServer is not null ? $"serving on {_peerServer.BoundAddress}" : null;
             var syncing = _sync is not null

@@ -121,6 +121,13 @@ public sealed class Settings
     /// settings.json on every machine that should talk to this one.</summary>
     public string PeerToken { get; set; } = "";
 
+    /// <summary>"Let agents capture this screen" (tray → Peers): an agent on
+    /// another of your machines may take a screenshot of this one (MCP
+    /// take_screenshot with machine=…, POST /capture). The peer token grants
+    /// reading; this is the one switch that lets it ACT here, so it is per
+    /// machine and opt-in. Agents on this machine itself don't need it.</summary>
+    public bool AgentRemoteCapture { get; set; } = false;
+
     /// <summary>Manual peer list, as "name=host:port", "host:port", or a full
     /// URL ("name=http://…" / "https://…") — a fallback for when
     /// tailscale-status discovery can't see a machine.</summary>

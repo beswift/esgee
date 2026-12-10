@@ -17,6 +17,17 @@ public static class PeerProtocol
     /// <summary>Requests authenticate with this header carrying PeerToken.</summary>
     public const string TokenHeader = "X-Esgee-Token";
 
+    // Capabilities added for agents (2026-12, docs/PROTOCOL.md):
+    /// <summary>GET /recent?since=&amp;wait= long-polls for rows newer than a cursor.</summary>
+    public const string CapWait = "wait";
+    /// <summary>GET /search takes app/window/since/until/n; listings carry window context.</summary>
+    public const string CapFilters = "filters";
+    /// <summary>POST /ingest with "show": true puts a card on this machine's shelf.</summary>
+    public const string CapShelf = "shelf";
+    /// <summary>POST /capture answers — advertised only while the machine's
+    /// "Let agents capture this screen" switch is on.</summary>
+    public const string CapCapture = "capture";
+
     public static readonly JsonSerializerOptions Json = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
@@ -50,7 +61,11 @@ public sealed record ShotDto(
     string Origin,
     bool HasGif,
     string? OcrText = null,
-    string? OcrEngineVersion = null);
+    string? OcrEngineVersion = null,
+    // Capability "filters": what was in front at capture time. Your own
+    // machines only — share listings use their own DTO and never carry it.
+    string? WindowTitle = null,
+    string? ProcessName = null);
 
 /// <summary>The JSON sidecar in a POST /ingest multipart body. OcrText null on
 /// an image means "sender hadn't OCR'd it yet" — the receiver's own backlog
@@ -73,9 +88,18 @@ public sealed record IngestMeta(
     string? Project = null,
     string? Note = null,
     string? WindowTitle = null,
-    string? ProcessName = null);
+    string? ProcessName = null,
+    // Agent hand-off (capability "shelf"): besides archiving it, put the file
+    // on this machine's shelf and clipboard, labelled with Note. Receivers
+    // without a shelf (the node, older versions) just archive it.
+    bool? Show = null);
 
 public sealed record IngestResult(long Id, bool Duplicate);
+
+/// <summary>POST /capture body (capability "capture"): "screen", "last", or
+/// "window" with <see cref="Window"/> naming a title or process substring.
+/// Never "region"/"timer" — those wait on a person at that screen.</summary>
+public sealed record CaptureRequest(string Mode, string? Window = null);
 
 /// <summary>GET /projects item: a project that lives on that machine and can
 /// receive captures pushed with IngestMeta.Project.</summary>

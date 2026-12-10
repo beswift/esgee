@@ -17,6 +17,14 @@ public sealed record PeerInfo(string Name, string BaseUrl)
     public override string ToString() => Name;
 }
 
+/// <summary>A peer answered, but with a refusal (status + its own reason) —
+/// "agent capture is off", "busy", "no window matches". Callers show the
+/// reason; it is written for a person to act on.</summary>
+public sealed class PeerRefusedException(int status, string reason) : Exception(reason)
+{
+    public int Status { get; } = status;
+}
+
 /// <summary>
 /// Client side of the peer API. One instance per peer; all calls are async and
 /// safe from any thread — the archive window keeps its dispatcher clean by
@@ -71,6 +79,67 @@ public sealed class PeerClient : IDisposable
             $"search?q={Uri.EscapeDataString(query)}", PeerProtocol.Json) ?? [];
         Log.Info($"peer {Peer.Name}: /search \"{query}\" -> {list.Count} items");
         return list;
+    }
+
+    /// <summary>Filtered search. Filters are sent only to a peer that
+    /// advertises "filters" (<paramref name="peerFilters"/>); an older one gets
+    /// the text alone and the caller applies the time range to the answer.</summary>
+    public async Task<List<ShotDto>> SearchAsync(ShotQuery query, int n, bool peerFilters, CancellationToken ct = default)
+    {
+        var url = new System.Text.StringBuilder($"search?q={Uri.EscapeDataString(query.Text ?? "")}&n={n}");
+        if (peerFilters)
+        {
+            if (query.NormalizedApp is { } app) url.Append("&app=").Append(Uri.EscapeDataString(app));
+            if (!string.IsNullOrWhiteSpace(query.Window)) url.Append("&window=").Append(Uri.EscapeDataString(query.Window));
+            if (query.Since is { } since) url.Append("&since=").Append(Uri.EscapeDataString(since.ToUniversalTime().ToString("o")));
+            if (query.Until is { } until) url.Append("&until=").Append(Uri.EscapeDataString(until.ToUniversalTime().ToString("o")));
+        }
+        var list = await _http.GetFromJsonAsync<List<ShotDto>>(url.ToString(), PeerProtocol.Json, ct) ?? [];
+        Log.Info($"peer {Peer.Name}: /search {(peerFilters ? query.ToString() : $"\"{query.Text}\"")} -> {list.Count} items");
+        return list;
+    }
+
+    /// <summary>GET /recent?since=&amp;wait= (capability "wait"): rows newer than
+    /// the cursor, held open up to <paramref name="waitSeconds"/> while there
+    /// are none. Newest first, like /recent.</summary>
+    public async Task<List<ShotDto>> RecentSinceAsync(long since, int waitSeconds, int n, CancellationToken ct)
+    {
+        var list = await _http.GetFromJsonAsync<List<ShotDto>>(
+            $"recent?since={since}&wait={waitSeconds}&n={n}", PeerProtocol.Json, ct) ?? [];
+        Log.Info($"peer {Peer.Name}: /recent since={since} wait={waitSeconds}s -> {list.Count} items");
+        return list;
+    }
+
+    /// <summary>POST /capture (capability "capture"): that machine takes a
+    /// screenshot now and answers with its metadata. Failures come back as
+    /// <see cref="PeerRefusedException"/> carrying the server's own reason.</summary>
+    public async Task<ShotDto> CaptureAsync(CaptureRequest request, CancellationToken ct = default)
+    {
+        using var body = new StringContent(JsonSerializer.Serialize(request, PeerProtocol.Json),
+            System.Text.Encoding.UTF8, "application/json");
+        using var response = await _http.PostAsync("capture", body, ct);
+        if (!response.IsSuccessStatusCode)
+        {
+            var reason = await ErrorText(response, ct);
+            Log.Warn($"peer {Peer.Name}: /capture {request.Mode} -> {(int)response.StatusCode} {reason.Split(". ")[0]}");
+            throw new PeerRefusedException((int)response.StatusCode, reason);
+        }
+        var dto = await response.Content.ReadFromJsonAsync<ShotDto>(PeerProtocol.Json, ct)
+                  ?? throw new HttpRequestException("empty capture response");
+        Log.Info($"peer {Peer.Name}: /capture {request.Mode} -> shot {dto.Id}");
+        return dto;
+    }
+
+    private static async Task<string> ErrorText(HttpResponseMessage response, CancellationToken ct)
+    {
+        var text = await response.Content.ReadAsStringAsync(ct);
+        try
+        {
+            using var doc = JsonDocument.Parse(text);
+            if (doc.RootElement.TryGetProperty("error", out var e) && e.GetString() is { } s) return s;
+        }
+        catch (JsonException) { }
+        return text.Length > 0 ? text : response.ReasonPhrase ?? "request failed";
     }
 
     public Task<ShotDto?> MetaAsync(long id)
@@ -184,6 +253,20 @@ public sealed class PeerClient : IDisposable
         using var response = await _http.PostAsync("ingest", form);
         response.EnsureSuccessStatusCode();
         return await response.Content.ReadFromJsonAsync<IngestResult>(PeerProtocol.Json)
+               ?? throw new HttpRequestException("empty ingest response");
+    }
+
+    /// <summary>POST /ingest of bytes held in memory — an agent's hand-off,
+    /// normalized to PNG before it leaves the agent's machine.</summary>
+    public async Task<IngestResult> IngestAsync(IngestMeta meta, byte[] file, string fileName, CancellationToken ct = default)
+    {
+        using var form = new MultipartFormDataContent();
+        form.Add(new StringContent(JsonSerializer.Serialize(meta, PeerProtocol.Json)), "meta");
+        form.Add(new ByteArrayContent(file), "file", fileName);
+        using var response = await _http.PostAsync("ingest", form, ct);
+        if (!response.IsSuccessStatusCode)
+            throw new PeerRefusedException((int)response.StatusCode, await ErrorText(response, ct));
+        return await response.Content.ReadFromJsonAsync<IngestResult>(PeerProtocol.Json, ct)
                ?? throw new HttpRequestException("empty ingest response");
     }
 
