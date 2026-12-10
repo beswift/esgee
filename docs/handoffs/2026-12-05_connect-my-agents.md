@@ -6,8 +6,8 @@ branch: claude/optimistic-joliot-51e226
 machine: alphalfa
 tool: claude
 agent: claude
-status: in-progress
-next: Ben merges PR #3 (container-shadows) then this PR and tags a release; installed copies connect their agents on their own (default on); minimax by hand
+status: done
+next: watch HQ/SwiftHub pick up v0.3.7 and connect their agents on their own; minimax by hand; Mac needs mac/Resources committed before a clean clone builds
 ---
 
 # Connect my agents (2026-12-05)
@@ -16,10 +16,9 @@ Full record: `docs/agent-worklogs/windows-app/2026-12-05_claude_connect-my-agent
 User guide: `docs/INTEGRATIONS.md` "Connect my agents" and "Linux boxes".
 
 ## State
-- Branch `claude/optimistic-joliot-51e226`, stacked on `container-shadows`
-  (v0.3.6, PR #3). Merge #3 first; this PR's diff is then only its own commit.
-- Both projects build; everything verified against scratch homes, the real
-  `claude` and `codex` CLIs, and a test resident. No release tagged.
+- Shipped in **v0.3.7** (2026-12-10) together with PRs #3, #5, #6, #7, #8,
+  merged into `main` in that order on Ben's go-ahead. Integration notes are
+  in the worklog ("v0.3.7 integration").
 
 ## What Ben gets
 - Tray → **Connect my agents (Claude Code + Codex)**: registers the MCP server

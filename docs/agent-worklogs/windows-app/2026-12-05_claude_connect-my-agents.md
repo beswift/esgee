@@ -120,3 +120,62 @@ ContainerShadows.Heal this work leans on).
   Civ VII (~13%).
 - SixLabors.ImageSharp 3.1.12 has known advisories (pre-existing; the node
   now also decodes captures for agents) — bump it.
+
+## v0.3.7 integration (2026-12-10, on Ben's "merge them all and tag v0.3.7")
+
+Merged into `main` with merge commits, in order: #3 container-shadows, #4
+this branch, #5 agent two-way, #6 diagnostics, #7 Mac MCP (stacked on #4),
+#8 Mac clipboard-restore dedupe. Conflicts and what was decided:
+
+- **#5 vs #4 (node).** #5 added `IAgentImageEncoder.ToPng` and renamed the
+  McpServer `capture` parameter to `resident`. The node got a real ImageSharp
+  `ToPng` (PNG passes through byte-for-byte, else upright + re-encode), since
+  #5's `show_on_shelf` and `take_screenshot` with `machine` = another machine
+  work from a node through the mesh. Docs and usage text no longer say a node
+  has "no take_screenshot"; they say it only reaches other machines.
+- **#6 vs #5 (command channel).** #6 tags every capture with `via:<caller>`
+  and routes all of them through `RunAction(action, trigger)`; #5 added
+  `capture window <title>`, `show`, and a non-interactive remote "last".
+  Merged grammar: `capture window [wait] [via:<caller>] <escaped title>`; the
+  parser drops `wait` / `via:` words before joining the target (an escaped
+  target can't start with `via:`). Window captures log the same one-line
+  trigger as RunAction but with the grabbed window as context. `RunAction`
+  gained `interactiveLast` for remote "last". Remote captures log
+  `via remote agent (<peer>)`; MCP capture lines carry `via:mcp` (added in
+  McpServer, so the trigger is right whoever hosts it). The CLI's `--via`
+  value is reduced to letters, digits and `-` so it stays one word.
+  PeerServer capabilities = base `["peer","record","projects","health",
+  "wait","filters"]` (+ shelf / capture from the desk); PROTOCOL.md updated.
+- **#7 vs #5 (Mac, read-only index).** #7 opens the Swift app's index
+  read-only; #5's listings and app/window filters join `shot_context`, which
+  only the C# migrations create. Result before the fix: `latest_captures`
+  and `search_captures` on a Mac failed with "no such table: shot_context".
+  Fix: a read-only ShotStore creates an empty TEMP `shot_context` when main
+  has none (memory only, can't shadow real rows).
+- Docs: README agent bullet, AGENTS.md verbs, NOTES.md sections and
+  INTEGRATIONS.md tool table combined from both sides; the skill now maps
+  "I'll grab it" to `wait_for_capture` and agent images to `show_on_shelf`.
+
+Verification:
+- `dotnet build` app and node after every merge — PASS (0 C# warnings; the
+  ImageSharp NU190x advisories remain).
+- Test resident (ESGEE_INSTANCE=v037, scratch settings/archive/log, peers and
+  agents off): `--capture screen --wait` logged `capture: screen via command
+  (cli)`; `--capture window Claude --wait --via "my menu!"` logged `capture:
+  window via command (mymenu); window claude "Claude"` and stored the trigger;
+  a missing window returned the open-window list. MCP against it: 10 tools;
+  `take_screenshot {window: Claude}` returned the image and logged `via
+  command (mcp)`; `search_captures {app: claude}` found it. PASS.
+  (A bare `esgee --capture` used as a liveness check opened a region overlay
+  on Ben's screen — it defaults to region; the instance was killed. Don't.)
+- `esgee-node mcp` read-only on a copy of blackbook's live index (Swift
+  schema, no shot_context): latest, text search, app filter (empty, as
+  expected), wait_for_capture all answer; index byte-identical. PASS after
+  the fix above; FAIL before it.
+- Mac compile of the merged tree on blackbook (temp clone, unsigned):
+  BUILD SUCCEEDED, bundled esgee-node in Contents/Helpers. That node on the
+  Mac's live ~/esgee (read-only): server up as `machine blackbook, peers
+  on`; latest/search across SWIFTHUB/HQ/ALPHALFA; app filter skips 0.3.6
+  peers with a "can't filter" note (clears once they update). PASS. A clean clone does not build at all: `mac/Resources/Info.plist` and
+  `esgee.entitlements` are untracked files that live only in Ben's Mac
+  checkout (pre-existing; copied in for the check).
