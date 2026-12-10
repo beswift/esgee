@@ -20,13 +20,31 @@ public sealed partial class ShotStore : IDisposable
 
     public string Root { get; }
 
-    public ShotStore(string? root = null)
+    /// <param name="readOnly">Open an existing index without writing a byte:
+    /// no migrations, SQLite read-only mode. For a reader that doesn't own the
+    /// archive — esgee-node's MCP server on a Mac reads the Swift app's live
+    /// `~/esgee/index.db`, which the C# migrations would otherwise extend with
+    /// tables the Mac app never asked for. WAL lets it read while the owner
+    /// writes. The index must already exist.</param>
+    public ShotStore(string? root = null, bool readOnly = false)
     {
         Root = root ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "esgee");
-        Directory.CreateDirectory(Root);
+        var dbPath = Path.Combine(Root, "index.db");
 
-        _db = new SqliteConnection($"Data Source={Path.Combine(Root, "index.db")}");
+        if (readOnly)
+        {
+            _db = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = dbPath,
+                Mode = SqliteOpenMode.ReadOnly,
+            }.ToString());
+            _db.Open();
+            return;
+        }
+
+        Directory.CreateDirectory(Root);
+        _db = new SqliteConnection($"Data Source={dbPath}");
         _db.Open();
         Migrate();
     }

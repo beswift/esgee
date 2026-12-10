@@ -26,6 +26,8 @@ final class MenuBarController: NSObject, @preconcurrency NSMenuDelegate {
     private var peersDisableItem: NSMenuItem!
     private var lingerItem: NSMenuItem!
     private var loginItem: NSMenuItem!
+    private var agentsItem: NSMenuItem!
+    private var agentsStatusItem: NSMenuItem!
 
     private var screenAccess: Bool
     // Reachable-archive count from a throttled background discovery, so
@@ -109,6 +111,18 @@ final class MenuBarController: NSObject, @preconcurrency NSMenuDelegate {
                                action: #selector(toggleLogin), keyEquivalent: "")
         loginItem.target = self
         menu.addItem(loginItem)
+
+        // Same toggle and status line as the Windows tray (docs/INTEGRATIONS.md
+        // "Connect my agents"); the bundled esgee-node does the work.
+        agentsItem = NSMenuItem(title: "Connect my agents (Claude Code + Codex)",
+                                action: #selector(toggleAgents), keyEquivalent: "")
+        agentsItem.target = self
+        menu.addItem(agentsItem)
+        agentsStatusItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        agentsStatusItem.isEnabled = false
+        agentsStatusItem.indentationLevel = 1
+        agentsStatusItem.isHidden = true
+        menu.addItem(agentsStatusItem)
 
         addAction("Edit settings", #selector(doEditSettings))
 
@@ -211,6 +225,26 @@ final class MenuBarController: NSObject, @preconcurrency NSMenuDelegate {
             item.state = item.tag == settings.current.lingerSeconds ? .on : .off
         }
         loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
+
+        agentsChanged()
+        app?.refreshAgentsStatus()
+    }
+
+    /// Repaints the agents rows from the app's last answer — on every menu
+    /// open, and again in place when a background check lands.
+    func agentsChanged() {
+        let on = settings.current.agentsConnected
+        let hasHelper = AgentLink.helper != nil
+        agentsItem.state = on ? .on : .off
+        agentsItem.isEnabled = hasHelper
+        agentsItem.toolTip = hasHelper ? nil
+            : "This esgee build doesn't include esgee-node (built without the .NET SDK)."
+
+        let busy = app?.agentsBusy ?? false
+        let result = app?.agentsResult
+        agentsStatusItem.isHidden = !hasHelper || !(on || busy)
+        agentsStatusItem.title = busy ? "working…" : result?.summary ?? "checking…"
+        agentsStatusItem.toolTip = result?.details
     }
 
     private func refreshPeersStatus() {
@@ -282,6 +316,7 @@ final class MenuBarController: NSObject, @preconcurrency NSMenuDelegate {
     @objc private func doEditSettings() { app?.openSettingsFile() }
     @objc private func openScreenSettings() { app?.openScreenRecordingSettings() }
     @objc private func doQuit() { NSApp.terminate(nil) }
+    @objc private func toggleAgents() { app?.setAgentsConnected(!settings.current.agentsConnected) }
 
     @objc private func lingerPicked(_ sender: NSMenuItem) {
         // The shelf reads lingerSeconds at each push, so persisting is the

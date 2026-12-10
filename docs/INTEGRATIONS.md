@@ -65,8 +65,8 @@ until an agent asks for something. Tools:
 | `get_capture` | One capture by ref (`MACHINE:ID`): image + local path + screen text |
 | `get_screen_text` | Just the OCR text (cheap, no image) |
 | `list_machines` | Reachable machines and capture counts |
-| `take_screenshot` | Capture now: `screen`, `window` (one app window by title/app, even behind others), `last`, or `region` (ask the user to drag); `machine` = another machine's screen, if it allows agent capture |
-| `show_on_shelf` | **Hand an image to the user**: a shelf card, already on their clipboard, saved in the archive — here or on another machine |
+| `take_screenshot` | Capture now: `screen`, `window` (one app window by title/app, even behind others), `last`, or `region` (ask the user to drag); `machine` = another machine's screen, if it allows agent capture. Agents on a Mac or Linux box (`esgee-node`) can only use `machine` |
+| `show_on_shelf` | **Hand an image to the user**: a shelf card, already on their clipboard, saved in the archive — here or on another machine (from a Mac or Linux box: another machine only) |
 | `list_projects` / `project_captures` | Projects, and what's new in one (defaults to the project containing the agent's working directory) |
 
 ### Two-way: asking for a capture, and handing one back
@@ -137,7 +137,8 @@ pulled into the local peer cache so every path an agent sees is a real file.
 
 ### Connect my agents (on by default)
 
-Tray → **Connect my agents (Claude Code + Codex)**. Installed copies turn it on
+Tray → **Connect my agents (Claude Code + Codex)** (Macs: the menu bar
+item, see "Macs" below). Installed copies turn it on
 by themselves once, on the first start of a version that has it — machines
 nobody can reach to click anything get connected with the update — and say so
 in one notification (only if it changed something). From then on the toggle
@@ -198,9 +199,59 @@ refuses a raw `--token`); `--token-file` is read at each start. `agents`
 registers with Claude Code via `claude mcp add-json` (the args carry dashes)
 and installs the same skill.
 
+The server only reads: when the archive's `index.db` already exists (the
+archive `--serve` writes) it is opened read-only, with no migrations. It
+also takes the name this box's own esgee answers to on its tailnet address
+(`/ping`), so "this machine" in `list_machines` matches what the rest of the
+mesh calls it.
+
 Without MCP, the same reach is one command away:
 `esgee --latest [n] [--from any|local|MACHINE]` prints the newest captures
 across the mesh as local paths.
+
+### Macs (menu bar → Connect my agents)
+
+The Mac app is Swift and has no MCP server of its own, so it ships the
+Linux node's binary inside the bundle: `esgee.app/Contents/Helpers/esgee-node`
+(self-contained osx-arm64, put there by the Xcode build; see docs/MAC.md
+"Agents"). Menu bar → **Connect my agents (Claude Code + Codex)** runs
+`esgee-node agents connect --json` and shows the result in the status line under
+it, the same as the Windows tray: the same Core `AgentSetup` registers Claude Code
+(`claude mcp add`, user scope), writes the Codex table, and installs the
+skill. What agents launch is just:
+
+```bash
+/Applications/esgee.app/Contents/Helpers/esgee-node mcp
+```
+
+No flags and no token in any agent config: with no `--archive-root` /
+`--token-file` the node reads the app's own `~/Library/Application
+Support/esgee/settings.json` (.NET's LocalApplicationData on macOS is that
+folder) for `ArchiveRoot` (`~/esgee`) and `PeerToken`, so re-pairing or
+moving the archive needs no re-registration. It logs to the app's
+`esgee.log` (`mcp:` / `agents:` lines).
+
+- **Tools:** `latest_captures`, `search_captures`, `get_capture`,
+  `get_screen_text`, `list_machines` over the Mac's archive plus every peer.
+  No `take_screenshot` and no project tools yet (the Mac app has no command
+  channel or projects).
+- **Read-only** on the app's live `~/esgee/index.db`; the Swift app stays
+  its only writer.
+- **Name:** the node takes the name the Mac app answers to on `/ping`
+  ("blackbook"). .NET's `Environment.MachineName` on a Mac is whatever the
+  DHCP server called it ("Mac"); without the app it falls back to
+  `scutil --get LocalHostName`.
+- **Same lifecycle as Windows:** release builds turn it on once by themselves
+  (`AgentsConfigured` guard); with it on, the app re-checks and repairs 20 s
+  after every launch; off removes everything. Dev builds (version 0.0.0)
+  never take the default — toggling one on registers *that* build's path.
+- A build made without the .NET SDK has no helper; the menu item is then
+  disabled with a tooltip that says so.
+- **Local Network:** macOS 15 asks before a process reaches other devices on the
+  network. The helper inherits that from whoever launched it: from Terminal
+  or `claude` in a shell it just works (tested); spawned by the Claude
+  desktop app, approve the prompt if one appears (untested).
+- Terminal fallback, no MCP: `/Applications/esgee.app/Contents/Helpers/esgee-node --latest 3`.
 
 ### Projects
 
@@ -295,6 +346,13 @@ updates the far sidecar.
   so `esgee --agents connect` plus `claude mcp get esgee` / `codex mcp get
   esgee` verify the whole thing without touching real configs. `--exe <path>`
   registers a specific build.
+- On a Mac, export the same scratch home plus `ESGEE_SETTINGS=<real
+  home>/Library/Application Support/esgee/settings.json` (the node otherwise
+  looks for settings under the scratch HOME). Then `<built
+  app>/Contents/Helpers/esgee-node agents connect`, and the `claude` /
+  `codex` that inherit that environment, run against the real archive and token,
+  while every agent config written stays in the scratch home. The node never
+  writes settings.json.
 
 ## Not built yet (next candidates)
 
@@ -312,5 +370,6 @@ updates the far sidecar.
   reject an unknown kind. Images only for now.
 - **Mac app** parity for wait/filters/shelf/capture (all capability-gated, so
   today's Mac app is simply skipped or polled the old way).
-- **Mac app** parity for the command channel, MCP, and projects (the wire
-  additions are optional, so the current Mac app is unaffected).
+- **Mac app** parity for the command channel, local `take_screenshot`, and
+  projects (the wire additions are optional, so the current Mac app is
+  unaffected). The mesh MCP tools are done (bundled `esgee-node`, above).

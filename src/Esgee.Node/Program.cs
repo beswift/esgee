@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text.Json.Nodes;
 using Esgee.Agents;
 using Esgee.Mcp;
 using Esgee.Peers;
@@ -68,15 +69,20 @@ internal static class Program
               esgee-node --search <words...> [--archive-root <dir>]
               esgee-node --doctor            [--archive-root <dir>] [--from any|MACHINE]
               esgee-node mcp    [--archive-root <dir>] [--token <t> | --token-file <path>]
-              esgee-node agents [status|connect|disconnect] [--archive-root <dir>] [--token-file <path>]
+              esgee-node agents [status|connect|disconnect] [--archive-root <dir>] [--token-file <path>] [--json]
 
             mcp is a stdio MCP server for agents on this box: the mesh's
             latest captures, search, waits, and capture images, over this
             archive plus every peer the token reaches. take_screenshot and
             show_on_shelf work only against another machine (a node has no
-            screen or shelf). agents registers exactly that command line
-            with Claude Code (user scope, via the claude CLI) and Codex
+            screen or shelf). It only reads the archive (read-only when the
+            index exists) and takes the machine name this box's own esgee
+            answers to. agents registers exactly that command line with Claude
+            Code (user scope, via the claude CLI) and Codex
             (~/.codex/config.toml), and installs the esgee Claude Code skill.
+            On a Mac the app bundles this binary (esgee.app/Contents/Helpers)
+            and its "Connect my agents" menu item runs `agents --json`; with
+            no flags it reads the app's own settings.json (archive, token).
 
             --serve binds the machine's Tailscale IPv4 unless --bind names a
             specific interface address (127.0.0.1 is fine for local testing;
@@ -289,7 +295,24 @@ internal static class Program
 
         try
         {
-            using var store = new ShotStore(settings.ArchiveRoot);
+            // Call this machine what the mesh calls it: when this machine's
+            // own esgee answers on its tailnet address (the Mac app on a Mac,
+            // `esgee-node --serve` on a Linux box), its name wins. On a Mac
+            // that is the only reliable source — see AppIdentity.Adopt.
+            if (!AppIdentity.Overridden &&
+                Mesh.ResidentMachineAsync(settings, TimeSpan.FromSeconds(2)).GetAwaiter().GetResult() is { } resident &&
+                !resident.Equals(AppIdentity.Machine, StringComparison.OrdinalIgnoreCase))
+            {
+                Log.Info($"mcp: this machine's esgee answers as '{resident}'; using that name (not '{AppIdentity.Machine}')");
+                AppIdentity.Adopt(resident);
+            }
+
+            // An agent's MCP server only ever reads the archive. When the index
+            // already exists it belongs to someone else — the Mac app's live
+            // ~/esgee, or the archive `--serve` writes — so open it read-only:
+            // no migrations, no stray tables in another program's database.
+            var readOnly = File.Exists(Path.Combine(settings.ArchiveRoot, "index.db"));
+            using var store = new ShotStore(settings.ArchiveRoot, readOnly);
             var server = new McpServer(new Mesh(store, settings), new ImageSharpAgentImageEncoder(), resident: null);
             server.RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput()).GetAwaiter().GetResult();
             return 0;
@@ -309,10 +332,11 @@ internal static class Program
     private static int RunAgents(List<string> args, string? archiveRoot)
     {
         var tokenFile = TakeOption(args, "token-file");
+        var json = args.RemoveAll(a => a.Equals("--json", StringComparison.OrdinalIgnoreCase)) > 0;
         var sub = args.Skip(1).FirstOrDefault()?.TrimStart('-').ToLowerInvariant() ?? "status";
         if (args.Count > 2 || sub is not ("status" or "connect" or "disconnect"))
         {
-            Console.Error.WriteLine("usage: esgee-node agents [status|connect|disconnect] [--archive-root <dir>] [--token-file <path>]");
+            Console.Error.WriteLine("usage: esgee-node agents [status|connect|disconnect] [--archive-root <dir>] [--token-file <path>] [--json]");
             return 2;
         }
 
@@ -334,11 +358,35 @@ internal static class Program
             "disconnect" => AgentSetup.Disconnect(target),
             _ => AgentSetup.Status(target),
         };
+        var ok = sub == "disconnect"
+            ? reports.All(r => r.State is AgentState.Off or AgentState.NotInstalled)
+            : reports.All(r => r.Ok);
+
+        if (json)
+        {
+            // The Mac app's "Connect my agents" menu reads this (one object,
+            // one line): it runs the bundled esgee-node rather than porting
+            // AgentSetup to Swift.
+            Console.WriteLine(new JsonObject
+            {
+                ["target"] = target.ToString(),
+                ["ok"] = ok,
+                ["changed"] = reports.Any(r => r.Changed),
+                ["summary"] = AgentSetup.Summary(reports, OperatingSystem.IsMacOS() ? "this Mac" : "this machine"),
+                ["reports"] = new JsonArray([.. reports.Select(r => (JsonNode)new JsonObject
+                {
+                    ["agent"] = r.Agent,
+                    ["state"] = r.State.ToString().ToLowerInvariant(),
+                    ["detail"] = r.Detail,
+                    ["changed"] = r.Changed,
+                })]),
+            }.ToJsonString());
+            return ok ? 0 : 1;
+        }
+
         Console.WriteLine($"esgee mcp server: {target}");
         foreach (var r in reports) Console.WriteLine(r);
-        return sub == "disconnect"
-            ? reports.All(r => r.State is AgentState.Off or AgentState.NotInstalled) ? 0 : 1
-            : reports.All(r => r.Ok) ? 0 : 1;
+        return ok ? 0 : 1;
     }
 
     /// <summary>A missing --port means the verb's default; a MALFORMED one is a

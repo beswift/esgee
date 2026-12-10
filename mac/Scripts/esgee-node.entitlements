@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Entitlements for esgee.app/Contents/Helpers/esgee-node (signed by
+     mac/Scripts/bundle-esgee-node.sh with the hardened runtime). Checked in by
+     hand: this is a helper's, not the app target's, so xcodegen doesn't own it. -->
+<plist version="1.0">
+<dict>
+	<!-- .NET compiles IL to native code at run time; under the hardened
+	     runtime CoreCLR fails to start without this. -->
+	<key>com.apple.security.cs.allow-jit</key>
+	<true/>
+	<!-- The helper loads libe_sqlite3.dylib from beside itself. A local
+	     ad-hoc build has no Team ID for library validation to match, so it
+	     would refuse the helper's own dylib. -->
+	<key>com.apple.security.cs.disable-library-validation</key>
+	<true/>
+</dict>
+</plist>

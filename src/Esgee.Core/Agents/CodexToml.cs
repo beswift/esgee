@@ -27,7 +27,7 @@ internal static class CodexToml
     /// <summary>Our table, rendered. Comment inside the table so it leaves with it.</summary>
     public static string Block(AgentTarget target, string newline = "\n") =>
         "[mcp_servers.esgee]" + newline +
-        "# esgee's MCP server. With esgee's tray toggle \"Connect my agents\" on, esgee keeps this table current." + newline +
+        "# esgee's MCP server. While esgee's \"Connect my agents\" is on, esgee keeps this table current." + newline +
         $"command = {Str(target.Exe)}" + newline +
         $"args = [{string.Join(", ", target.Args.Select(Str))}]" + newline;
 

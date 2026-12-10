@@ -2,7 +2,7 @@
 name: esgee
 description: The user's screenshot archive across all their machines (esgee MCP tools). Use without being asked whenever they point at something visual - "this screenshot", "what I just captured", "the error I grabbed", "look at my screen", "the bug on SwiftHub" (any machine) - or when you need to see UI you changed. Fetch it yourself; never ask them to paste a screenshot.
 ---
-<!-- esgee-managed: installed by the esgee app (tray > Connect my agents) and replaced when it changes. Turn the toggle off to remove it. -->
+<!-- esgee-managed: installed by the esgee app (tray or menu bar > Connect my agents) and replaced when it changes. Turn the toggle off to remove it. -->
 
 # esgee: see what the user sees
 
@@ -21,7 +21,8 @@ on every one of their machines is in esgee, OCR-indexed. Go get it.
   capture filed there, newest last: note, window, app, machine) and the `.md`
   sidecar beside each file in `.esgee/captures/`. `project_captures` returns
   only the ones you haven't seen yet.
-- `take_screenshot` needs esgee running on this machine (it is absent on Linux
-  nodes). If esgee isn't running, ask the user to start it; don't start it yourself.
+- `take_screenshot` needs esgee running on this machine (it is absent on Macs
+  and Linux nodes). If esgee isn't running, ask the user to start it; don't start it yourself.
 - No esgee tools in this session? `esgee --latest 3` and
-  `esgee --search "words"` print local file paths you can read.
+  `esgee --search "words"` print local file paths you can read (on a Mac:
+  `/Applications/esgee.app/Contents/Helpers/esgee-node --latest 3`).

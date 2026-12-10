@@ -32,6 +32,7 @@ esgee --doctor [--from any|MACHINE]            # health: hotkeys held, capture t
 esgee --projects                               # projects; captures land in <folder>/.esgee/captures + inbox.jsonl
 esgee --agents [status|connect|disconnect]     # register esgee with Claude Code + Codex (= tray "Connect my agents")
 esgee-node mcp --archive-root <dir> [--token-file <path>]   # Linux: the mesh tools; take_screenshot only on other machines
+/Applications/esgee.app/Contents/Helpers/esgee-node mcp     # Mac: same tools, bundled; reads the app's settings
 ```
 
 Testing "Connect my agents": never against the user's real `~/.claude.json`

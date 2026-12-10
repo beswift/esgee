@@ -75,6 +75,19 @@ struct Settings: Codable, Sendable {
     /// capture is pushed to that peer in the background. Empty = no push sync.
     var syncTargetPeer: String = ""
 
+    // ---- Agents ("Connect my agents", docs/INTEGRATIONS.md) -----------------
+    // Same keys as Windows, so one settings.json shape means one thing.
+
+    /// Claude Code and Codex on this Mac get esgee's MCP tools through the
+    /// bundled esgee-node (AgentLink). Re-checked and repaired at every start
+    /// while on; turning it off removes the registrations.
+    var agentsConnected: Bool = false
+
+    /// One-time-default guard, as on Windows: set once a release build has
+    /// applied its default (on) or the user has used the toggle, so "off"
+    /// sticks through every update.
+    var agentsConfigured: Bool = false
+
     enum CodingKeys: String, CodingKey {
         case archiveRoot = "ArchiveRoot"
         case lingerSeconds = "LingerSeconds"
@@ -92,6 +105,8 @@ struct Settings: Codable, Sendable {
         case peerToken = "PeerToken"
         case peers = "Peers"
         case syncTargetPeer = "SyncTargetPeer"
+        case agentsConnected = "AgentsConnected"
+        case agentsConfigured = "AgentsConfigured"
     }
 
     init() {}
@@ -117,6 +132,8 @@ struct Settings: Codable, Sendable {
         peerToken = (try? c.decodeIfPresent(String.self, forKey: .peerToken)) ?? d.peerToken
         peers = (try? c.decodeIfPresent([String].self, forKey: .peers)) ?? d.peers
         syncTargetPeer = (try? c.decodeIfPresent(String.self, forKey: .syncTargetPeer)) ?? d.syncTargetPeer
+        agentsConnected = (try? c.decodeIfPresent(Bool.self, forKey: .agentsConnected)) ?? d.agentsConnected
+        agentsConfigured = (try? c.decodeIfPresent(Bool.self, forKey: .agentsConfigured)) ?? d.agentsConfigured
     }
 
     /// ~/Library/Application Support/esgee/settings.json — beside the log,

@@ -65,6 +65,27 @@ public sealed class Mesh
     /// <summary>Peers need a shared token; without one the mesh is just this machine.</summary>
     public bool PeersConfigured => !string.IsNullOrEmpty(_settings.PeerToken);
 
+    /// <summary>The name this machine's own esgee peer server answers to on
+    /// its tailnet address, or null when none answers (not running, peers
+    /// off, no tailnet). Only a process on this machine can listen on this
+    /// machine's address, so the answer is authoritative — it is what every
+    /// other machine in the mesh calls this one.</summary>
+    public static async Task<string?> ResidentMachineAsync(Settings settings, TimeSpan timeout)
+    {
+        if (string.IsNullOrEmpty(settings.PeerToken)) return null;
+        try
+        {
+            if (Tailscale.SelfIPv4() is not { } ip) return null;
+            using var client = new PeerClient(new PeerInfo("self", $"http://{ip}:{settings.PeerPort}"), settings.PeerToken);
+            var ping = await client.PingAsync(timeout);
+            return ping is { App: "esgee" } && !string.IsNullOrWhiteSpace(ping.Machine) ? ping.Machine : null;
+        }
+        catch
+        {
+            return null; // nothing listening, or not esgee — keep our own name
+        }
+    }
+
     /// <summary>Reachable peers other than this machine, cached for a minute so
     /// a chatty agent doesn't re-probe the tailnet on every call.</summary>
     public async Task<IReadOnlyList<(PeerInfo Info, PingDto Ping)>> PeersAsync(bool refresh = false)

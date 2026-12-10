@@ -150,6 +150,30 @@ public static class AgentSetup
                 Guard(Skill, () => SkillStatus(paths))];
     }
 
+    /// <summary>One status line for a menu: "✓ connected: Claude Code, Codex"
+    /// or the first problem. Shared by the Windows tray and the Mac menu (via
+    /// `esgee-node agents --json`) so both say the same thing.</summary>
+    public static string Summary(IReadOnlyList<AgentReport> reports, string where = "this PC")
+    {
+        var problem = reports.FirstOrDefault(r => !r.Ok && r.Agent != Skill)
+                      ?? reports.FirstOrDefault(r => !r.Ok);
+        if (problem is not null)
+            return $"⚠ {problem.Agent}: {problem.State switch
+            {
+                AgentState.Off => "not connected",
+                AgentState.Stale => "points at another esgee",
+                AgentState.Foreign => "left alone (yours)",
+                _ => "failed (see tooltip)",
+            }}";
+
+        var connected = reports
+            .Where(r => r.State == AgentState.Connected && r.Agent != Skill)
+            .Select(r => r.Agent).ToList();
+        return connected.Count == 0
+            ? $"no Claude Code or Codex on {where} yet"
+            : $"✓ connected: {string.Join(", ", connected)}";
+    }
+
     private static AgentReport Guard(string agent, Func<AgentReport> work)
     {
         try { return work(); }
