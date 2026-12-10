@@ -13,7 +13,9 @@ on every one of their machines is in esgee, OCR-indexed. Go get it.
 |---|---|
 | "this screenshot", "what I just captured", "see that error?" | `latest_captures` (count 1-3; covers every machine) |
 | "the bug on SwiftHub", "that dialog from yesterday" | `search_captures` with words that were on screen; `machine` narrows it (`list_machines` names them) |
-| "look at my screen", or you need to check UI you just changed | `take_screenshot` (`screen`; `region` only when they offer to drag one) |
+| "look at my screen", or you need to check UI you just changed | `take_screenshot` (`screen`, or `window` with an app/title; `region` only when they offer to drag one) |
+| "I'll grab it", "hang on, screenshotting" | `wait_for_capture` (returns the capture they're about to take) |
+| you made an image they should look at or paste somewhere | `show_on_shelf` (puts it on their shelf and clipboard) |
 
 - Refs look like `MACHINE:ID`: `get_capture` returns image + screen text,
   `get_screen_text` just the text (cheap).
@@ -21,8 +23,10 @@ on every one of their machines is in esgee, OCR-indexed. Go get it.
   capture filed there, newest last: note, window, app, machine) and the `.md`
   sidecar beside each file in `.esgee/captures/`. `project_captures` returns
   only the ones you haven't seen yet.
-- `take_screenshot` needs esgee running on this machine (it is absent on Macs
-  and Linux nodes). If esgee isn't running, ask the user to start it; don't start it yourself.
+- `take_screenshot` / `show_on_shelf` here need esgee running on this Windows
+  machine; on a Mac or Linux box they only work with `machine` = another
+  machine (`list_machines` says which allow capture). If esgee isn't running,
+  ask the user to start it; don't start it yourself.
 - No esgee tools in this session? `esgee --latest 3` and
   `esgee --search "words"` print local file paths you can read (on a Mac:
   `/Applications/esgee.app/Contents/Helpers/esgee-node --latest 3`).

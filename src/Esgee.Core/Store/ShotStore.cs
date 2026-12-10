@@ -40,6 +40,7 @@ public sealed partial class ShotStore : IDisposable
                 Mode = SqliteOpenMode.ReadOnly,
             }.ToString());
             _db.Open();
+            StandInForMissingTables();
             return;
         }
 
@@ -47,6 +48,28 @@ public sealed partial class ShotStore : IDisposable
         _db = new SqliteConnection($"Data Source={dbPath}");
         _db.Open();
         Migrate();
+    }
+
+    /// <summary>A read-only index another program owns (the Mac app's) lacks
+    /// the tables only the C# side creates — shot_context holds the Windows
+    /// window/app/trigger context that listings, app/window filters and
+    /// /health join. Give this connection an empty stand-in in the TEMP schema
+    /// (memory, never the file), and only when main lacks the table, so it can
+    /// never shadow real rows.</summary>
+    private void StandInForMissingTables()
+    {
+        using var cmd = _db.CreateCommand();
+        cmd.CommandText = "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'shot_context'";
+        if (Convert.ToInt64(cmd.ExecuteScalar()) > 0) return;
+        cmd.CommandText = """
+            CREATE TEMP TABLE shot_context (
+                shot_id      INTEGER PRIMARY KEY,
+                window_title TEXT,
+                process_name TEXT,
+                trigger      TEXT
+            )
+            """;
+        cmd.ExecuteNonQuery();
     }
 
     private void Migrate()
