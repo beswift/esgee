@@ -74,7 +74,13 @@ the clipboard.
   Right-click any tile → **Copy text** skips the preview entirely.
 - **CLI:** `esgee --search "connection refused"` / `esgee --recent 20`.
 - **Health check:** `esgee --doctor` — archive stats, duplicate detection, and
-  a digest of the local log. Runs entirely offline; paste it into bug reports.
+  a digest of the local log: what triggered each capture (which hotkey, tray,
+  hot corner, agent, another tool via the clipboard), how drags ended and over
+  which window, and recent warnings. Runs entirely offline; paste it into bug
+  reports. With peers on, `esgee --doctor --from any` (or `--from HQ`) asks
+  each machine's own resident for the same report over the token-gated peer
+  API — including which hotkeys it actually holds. Nothing is ever sent
+  anywhere unasked.
 
 Captures live in `%USERPROFILE%\esgee\yyyy\MM\` as ordinary PNG/MP4 files.
 

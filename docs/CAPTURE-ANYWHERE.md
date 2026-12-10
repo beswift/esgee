@@ -4,7 +4,11 @@ Design, 2026-10-05. Status (2026-11-02): **option 1 (hot corner) built** on
 branch `integrations`, on by default, plus a mouse-button route (Logi Options+
 launching a Start action — no keystrokes, so RDP can't intercept it). Option 2
 (keyboard hook) is still a spike; option 3 is still untested. See
-[INTEGRATIONS.md](INTEGRATIONS.md).
+[INTEGRATIONS.md](INTEGRATIONS.md). Update 2026-12: the corner is now armed
+only while a remote-desktop/streaming client is in front or the session is
+remote (`HotCornerMode` = `remote` default | `always`) — on alphalfa it had
+popped up 13 times in a month at the clock / Show Desktop corner and was
+never clicked.
 
 ## The problem
 

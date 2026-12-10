@@ -33,6 +33,18 @@ internal static partial class CommandCli
             _archiveRoot = list[at + 1];
             list.RemoveRange(at, 2);
         }
+        // `--via <caller>` names who ran us in the capture's trigger line —
+        // the right-click entries say "menu", Start actions "start"; a bare
+        // command line (scripts, Stream Deck, a terminal) is "cli".
+        var via = "cli";
+        var viaAt = list.FindIndex(a => a.TrimStart('-').Equals("via", StringComparison.OrdinalIgnoreCase));
+        if (viaAt >= 0 && viaAt + 1 < list.Count)
+        {
+            // One word on the command channel (a window target follows it).
+            via = new string(list[viaAt + 1].Where(c => char.IsAsciiLetterOrDigit(c) || c == '-').ToArray());
+            if (via.Length == 0) via = "cli";
+            list.RemoveRange(viaAt, 2);
+        }
         args = [.. list];
 
         if (args.Length == 0) return null;
@@ -52,12 +64,12 @@ internal static partial class CommandCli
                     // esgee --capture window "Visual Studio Code" [--wait]
                     var target = string.Join(' ', positional.Skip(1));
                     if (target.Length == 0) return Fail("usage: esgee --capture window <title or app> [--wait]");
-                    return Send($"capture window{(wait ? " wait" : "")} {Uri.EscapeDataString(target)}");
+                    return Send($"capture window{(wait ? " wait" : "")} via:{via} {Uri.EscapeDataString(target)}");
                 }
-                return Send($"capture {normalized}{(wait ? " wait" : "")}");
+                return Send($"capture {normalized}{(wait ? " wait" : "")} via:{via}");
             }
             case "record":
-                return Send("record");
+                return Send($"record via:{via}");
             case "mcp":
                 return RunMcp();
             case "agents":
@@ -103,6 +115,7 @@ internal static partial class CommandCli
                 new WpfAgentImageEncoder(),
                 // Never auto-start from an agent's process tree (see
                 // CommandChannel.StartResidentDetached); a clear error is better.
+                // Capture lines carry via:mcp (McpServer adds it) for the trigger log.
                 resident: line => CommandChannel.SendAsync(line,
                     TimeSpan.FromMilliseconds(800), TimeSpan.FromMinutes(4)),
                 extraTools: ProjectHub.McpTools(store, $"mcp:{Environment.ProcessId}"));

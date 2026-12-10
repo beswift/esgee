@@ -62,6 +62,10 @@ public sealed partial class ShotStore
                 process_name TEXT
             )
             """);
+        // What started the capture ("hotkey Ctrl+Shift+S", "tray", "clipboard
+        // (SnippingTool)", …) — the question every "random capture" report
+        // asks first. Local only, like the rest of the row.
+        TryExec("ALTER TABLE shot_context ADD COLUMN trigger TEXT");
     }
 
     public List<Project> Projects()
@@ -288,21 +292,75 @@ public sealed partial class ShotStore
         }
     }
 
-    public void SetContext(long shotId, string? windowTitle, string? processName)
+    public void SetContext(long shotId, string? windowTitle, string? processName, string? trigger = null)
     {
-        if (windowTitle is null && processName is null) return;
+        if (windowTitle is null && processName is null && trigger is null) return;
         lock (_gate)
         {
             using var cmd = _db.CreateCommand();
             cmd.CommandText = """
-                INSERT INTO shot_context (shot_id, window_title, process_name) VALUES ($s, $w, $p)
+                INSERT INTO shot_context (shot_id, window_title, process_name, trigger) VALUES ($s, $w, $p, $t)
                 ON CONFLICT(shot_id) DO NOTHING;
                 """;
             cmd.Parameters.AddWithValue("$s", shotId);
             cmd.Parameters.AddWithValue("$w", (object?)windowTitle ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$p", (object?)processName ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$t", (object?)trigger ?? DBNull.Value);
             cmd.ExecuteNonQuery();
         }
+    }
+
+    public string? GetTrigger(long shotId)
+    {
+        lock (_gate)
+        {
+            using var cmd = _db.CreateCommand();
+            cmd.CommandText = "SELECT trigger FROM shot_context WHERE shot_id = $s";
+            cmd.Parameters.AddWithValue("$s", shotId);
+            return cmd.ExecuteScalar() as string;
+        }
+    }
+
+    /// <summary>This machine's own captures saved since
+    /// <paramref name="since"/>, counted by what triggered them; rows from
+    /// before triggers were recorded read "untracked". Copies that arrived
+    /// from other machines are left out — they were counted where they were
+    /// taken, and a backlog sync would otherwise interleave old timestamps
+    /// with new ids. taken_at is round-trip text with an offset, so the window
+    /// is applied in C# rather than by string comparison in SQL.</summary>
+    public Dictionary<string, int> TriggerCounts(DateTimeOffset since)
+    {
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        lock (_gate)
+        {
+            using var cmd = _db.CreateCommand();
+            // Newest first by id, stopping once well past the window — the
+            // query never walks a large archive's whole history.
+            cmd.CommandText = """
+                SELECT s.taken_at, c.trigger
+                FROM shots s LEFT JOIN shot_context c ON c.shot_id = s.id
+                WHERE s.origin = ''
+                ORDER BY s.id DESC
+                LIMIT 50000
+                """;
+            using var r = cmd.ExecuteReader();
+            var older = 0;
+            while (r.Read())
+            {
+                if (!DateTimeOffset.TryParse(r.GetString(0), out var at)) continue;
+                if (at < since)
+                {
+                    // A clock correction can reorder a few rows; only a run
+                    // of old ones means the window is behind us.
+                    if (++older > 50) break;
+                    continue;
+                }
+                older = 0;
+                var key = r.IsDBNull(1) ? "untracked" : r.GetString(1);
+                counts[key] = counts.GetValueOrDefault(key) + 1;
+            }
+        }
+        return counts;
     }
 
     public (string? WindowTitle, string? ProcessName) GetContext(long shotId)

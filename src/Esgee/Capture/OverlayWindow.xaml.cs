@@ -124,11 +124,21 @@ public partial class OverlayWindow : Window
         return r.IsEmpty ? null : r;
     }
 
+    /// <summary>"Code" for the log line of a click-commit: which window a
+    /// click (possibly a stray one) turned into a capture.</summary>
+    private string HoveredWindowName(Point p)
+    {
+        var (x, y) = ToFrame(p);
+        return WindowFinder.Hit(_windows, x + _virtualBounds.X, y + _virtualBounds.Y) is { } hit
+            ? WindowProbe.ProcessOfWindow(hit.Hwnd) ?? "?"
+            : "?";
+    }
+
     // ---- input -------------------------------------------------------------
 
     private void OnMouseDown(object sender, MouseButtonEventArgs e)
     {
-        if (e.ChangedButton == MouseButton.Right) { Cancel(); return; }
+        if (e.ChangedButton == MouseButton.Right) { Cancel("right-click"); return; }
         if (e.ChangedButton != MouseButton.Left) return;
 
         _dragStart = e.GetPosition(this);
@@ -171,12 +181,12 @@ public partial class OverlayWindow : Window
         // A sub-threshold drag is a click: capture the window under the cursor.
         if (sel.Width < 5 && sel.Height < 5)
         {
-            if (HoveredWindowRect(p) is { } win) Commit(win);
-            else Cancel();
+            if (HoveredWindowRect(p) is { } win) Commit(win, $"click on window {HoveredWindowName(p)}");
+            else Cancel("click on nothing");
             return;
         }
 
-        Commit(sel);
+        Commit(sel, "drag");
     }
 
     private void OnKey(object sender, KeyEventArgs e)
@@ -184,11 +194,11 @@ public partial class OverlayWindow : Window
         switch (e.Key)
         {
             case Key.Escape:
-                Cancel();
+                Cancel("Esc");
                 break;
 
             case Key.Enter or Key.Space:
-                Commit(new DrawingRect(0, 0, _frame.Width, _frame.Height));
+                Commit(new DrawingRect(0, 0, _frame.Width, _frame.Height), e.Key == Key.Space ? "Space (full frame)" : "Enter (full frame)");
                 break;
 
             case >= Key.D1 and <= Key.D9:
@@ -240,10 +250,18 @@ public partial class OverlayWindow : Window
 
     // ---- outcomes ----------------------------------------------------------
 
-    private void Commit(DrawingRect frameRect)
+    // How long the overlay was up when it was answered. A capture committed
+    // by a click a fraction of a second after an overlay nobody asked for
+    // looks very different in the log from a deliberate two-second drag.
+    private readonly System.Diagnostics.Stopwatch _shown = System.Diagnostics.Stopwatch.StartNew();
+
+    /// <param name="how">"drag", "click on window Code", "Enter (full frame)" —
+    /// logged as "overlay: committed by &lt;how&gt;", which /health counts.</param>
+    private void Commit(DrawingRect frameRect, string how)
     {
         if (_committed) return;
         _committed = true;
+        Log.Info($"overlay: committed by {how} {frameRect.Width}x{frameRect.Height} after {_shown.ElapsedMilliseconds} ms");
 
         // Clone the crop BEFORE closing: the frame is disposed by the controller
         // once the overlay goes away.
@@ -256,14 +274,16 @@ public partial class OverlayWindow : Window
     {
         if (_committed) return;
         _committed = true;
+        Log.Info($"overlay: delayed {seconds}s after {_shown.ElapsedMilliseconds} ms");
         Close();
         DelayRequested?.Invoke(seconds);
     }
 
-    private void Cancel()
+    private void Cancel(string how)
     {
         if (_committed) return;
         _committed = true;
+        Log.Info($"overlay: cancelled by {how} after {_shown.ElapsedMilliseconds} ms");
         Close();
         Cancelled?.Invoke();
     }

@@ -27,6 +27,12 @@ internal static partial class WindowContext
         public bool FreshWithin(TimeSpan age) => !IsEmpty && DateTime.UtcNow - TakenUtc < age;
     }
 
+    /// <summary>The "foreground …" part of a capture trigger log line:
+    /// <c>Code "App.xaml.cs - esgee"</c>; "(esgee)" when esgee's own window
+    /// (overlay, archive, shelf) was in front, which Foreground() reports as empty.</summary>
+    public static string Describe(Snapshot s)
+        => s.IsEmpty ? "(esgee or none)" : $"{s.Process ?? "?"} \"{WindowProbe.Clip(s.Title, 80)}\"";
+
     public static Snapshot Foreground()
     {
         try

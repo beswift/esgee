@@ -16,13 +16,18 @@ namespace Esgee;
 /// <remarks>
 /// Grammar (space-separated, first word is the verb):
 ///   ping                                  → "ok esgee &lt;version&gt;"
-///   capture region|screen|last|timer [wait] → "ok" | "ok &lt;id&gt; &lt;path&gt;" | "cancelled" | "busy" | "error …"
-///   capture window [wait] &lt;title-or-app&gt;  → same replies; the target is URL-escaped (one word)
+///   capture region|screen|last|timer [wait] [via:&lt;caller&gt;]
+///                                         → "ok" | "ok &lt;id&gt; &lt;path&gt;" | "cancelled" | "busy" | "error …"
+///   capture window [wait] [via:&lt;caller&gt;] &lt;title-or-app&gt;
+///                                         → same replies; the target is URL-escaped (one word)
 ///   show &lt;id&gt; [note]                      → "ok &lt;id&gt; &lt;path&gt;": an agent hand-off already in the
 ///                                         archive goes to the shelf + clipboard (note URL-escaped)
-///   record                                → "ok started" | "ok stopped"
+///   record [via:&lt;caller&gt;]                → "ok started" | "ok stopped"
 ///   archive                               → "ok"
 ///   agents connect|disconnect             → "ok|error &lt;report&gt; | &lt;report&gt; | …" (flips the tray toggle)
+/// via:&lt;caller&gt; (archive, mcp, cli, menu, start, …) names the trigger in the
+/// capture's log line and context row; older clients omit it, older residents
+/// ignore it.
 /// CurrentUserOnly on both ends: another account on the machine can't connect.
 /// </remarks>
 public static class CommandChannel

@@ -27,9 +27,11 @@ esgee --capture window "<title or app>" --wait # one window, even behind others 
 esgee --mcp                                    # stdio MCP server: latest/search (text, app, window, time)/get,
                                                # wait_for_capture, take_screenshot (screen|window|last|region,
                                                # any machine), show_on_shelf, projects
+esgee --doctor [--from any|MACHINE]            # health: hotkeys held, capture triggers, drag outcomes, WARN/ERR
+                                               # (--from asks each machine's resident via GET /health)
 esgee --projects                               # projects; captures land in <folder>/.esgee/captures + inbox.jsonl
 esgee --agents [status|connect|disconnect]     # register esgee with Claude Code + Codex (= tray "Connect my agents")
-esgee-node mcp --archive-root <dir> [--token-file <path>]   # Linux: the mesh tools, no take_screenshot
+esgee-node mcp --archive-root <dir> [--token-file <path>]   # Linux: the mesh tools; take_screenshot only on other machines
 ```
 
 Testing "Connect my agents": never against the user's real `~/.claude.json`
@@ -89,7 +91,14 @@ with the `X-Esgee-Token` header from settings.json.
   `%LOCALAPPDATA%\esgee\esgee.log`, which logs every capture path
   explicitly. Beware: a capture appearing in the archive does not prove
   *your* code path ran — the clipboard watcher catches captures from any
-  tool. Check for the specific log lines.
+  tool. Check for the specific log lines. Every capture logs one
+  `capture: <mode> via <trigger>` line and every drag one `drag: … -> <effect>`
+  line; assert on those.
+- **Test instances get their own log.** Run side-by-side instances with
+  `ESGEE_INSTANCE`, `ESGEE_SETTINGS` *and* `ESGEE_LOG=<scratch>\esgee.log`.
+  Without `ESGEE_LOG` a test instance appends to the user's real esgee.log,
+  and `--doctor` / `GET /health` then count your test captures as theirs
+  (alphalfa's log carried other sessions' test captures this way in Dec 2026).
 - **Peer layer testing needs no second machine.** The self-peer loopback is
   supported: enable peers, and this machine appears in its own archive
   switcher. `esgee --serve --archive-root <dir> --port <p>` runs a headless

@@ -150,6 +150,11 @@ public sealed class PeerClient : IDisposable
     public async Task<List<ProjectDto>> ProjectsAsync()
         => await _http.GetFromJsonAsync<List<ProjectDto>>("projects", PeerProtocol.Json) ?? [];
 
+    /// <summary>GET /health (capability "health"): the machine's own account
+    /// of its hotkeys, capture triggers, drags, and recent problems.</summary>
+    public Task<Diagnostics.HealthDto?> HealthAsync()
+        => _http.GetFromJsonAsync<Diagnostics.HealthDto?>("health", PeerProtocol.Json);
+
     public Task<byte[]> ThumbAsync(long id)
         => _http.GetByteArrayAsync($"thumb/{id}");
 

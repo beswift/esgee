@@ -65,7 +65,7 @@ public sealed class McpServer
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _calls = new();
 
     /// <param name="resident">Sends one command-channel line to this
-    /// machine's resident ("capture screen wait", "show 12 note") and returns
+    /// machine's resident ("capture screen wait via:mcp", "show 12 note") and returns
     /// its reply; null reply = no resident answered. Null where there is no
     /// resident at all (node).</param>
     public McpServer(Mesh mesh, IAgentImageEncoder? images, Func<string, Task<string?>>? resident,
@@ -431,7 +431,7 @@ public sealed class McpServer
                 }
 
                 if (_resident is null) throw new InvalidOperationException("this host has no screen to capture");
-                var line = mode == "window" ? $"capture window wait {Uri.EscapeDataString(window!)}" : $"capture {mode} wait";
+                var line = mode == "window" ? $"capture window wait via:mcp {Uri.EscapeDataString(window!)}" : $"capture {mode} wait via:mcp";
                 var reply = await _resident(line) ?? throw new InvalidOperationException(NotRunning);
                 if (reply == "cancelled") return new JsonArray(Text("The user cancelled the capture."));
                 if (reply == "busy") throw new InvalidOperationException("a capture is already in progress");

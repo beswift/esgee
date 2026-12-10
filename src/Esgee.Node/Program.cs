@@ -66,14 +66,15 @@ internal static class Program
               esgee-node --share-invite --archive-root <dir> [--hint <name>] [--port 43118]
               esgee-node --recent [n]        [--archive-root <dir>]
               esgee-node --search <words...> [--archive-root <dir>]
-              esgee-node --doctor            [--archive-root <dir>]
+              esgee-node --doctor            [--archive-root <dir>] [--from any|MACHINE]
               esgee-node mcp    [--archive-root <dir>] [--token <t> | --token-file <path>]
               esgee-node agents [status|connect|disconnect] [--archive-root <dir>] [--token-file <path>]
 
             mcp is a stdio MCP server for agents on this box: the mesh's
-            latest captures, OCR search, and capture images, over this
-            archive plus every peer the token reaches (no take_screenshot -
-            a node has no screen). agents registers exactly that command line
+            latest captures, search, waits, and capture images, over this
+            archive plus every peer the token reaches. take_screenshot and
+            show_on_shelf work only against another machine (a node has no
+            screen or shelf). agents registers exactly that command line
             with Claude Code (user scope, via the claude CLI) and Codex
             (~/.codex/config.toml), and installs the esgee Claude Code skill.
 
@@ -139,6 +140,7 @@ internal static class Program
 
         using var store = new ShotStore(settings.ArchiveRoot);
         using var server = PeerServer.TryStart(store, token, port, new ImageSharpThumbEncoder(), bind);
+        if (server is not null) server.HostKind = "node";
         if (server is null)
         {
             Console.Error.WriteLine("esgee-node: server failed to start — esgee.log has the reason");
@@ -265,8 +267,9 @@ internal static class Program
 
     /// <summary>`esgee-node mcp`: the same Core MCP server the app runs, for
     /// agents on this box (Claude Code / Codex on minimax) — this archive plus
-    /// every peer the token reaches. No take_screenshot (no screen here) and no
-    /// project tools (projects live on desktops). stdout is the agent's
+    /// every peer the token reaches. take_screenshot / show_on_shelf reach other
+    /// machines only (no screen or shelf here), and there are no project tools
+    /// (projects live on desktops). stdout is the agent's
     /// protocol pipe: problems go to stderr and esgee.log, never stdout.</summary>
     private static int RunMcp(List<string> args, Settings settings)
     {

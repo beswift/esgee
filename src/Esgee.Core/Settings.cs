@@ -94,6 +94,19 @@ public sealed class Settings
     /// <summary>How long the cursor must rest in the corner before the strip shows.</summary>
     public int HotCornerDwellMs { get; set; } = 300;
 
+    /// <summary>When the hot corner is armed. "remote" (default): only while a
+    /// remote-desktop or streaming client is the foreground window (mstsc,
+    /// msrdc, Moonlight, … plus <see cref="HotCornerApps"/>) or this session is
+    /// itself remote — the only time the keyboard can't reach esgee, and the
+    /// bottom-right corner otherwise belongs to the clock and Show Desktop
+    /// (alphalfa, Nov 2026: 13 strips shown, none used). "always": the
+    /// pre-0.3.7 behavior, armed everywhere.</summary>
+    public string HotCornerMode { get; set; } = "remote";
+
+    /// <summary>Extra process names (no .exe) that arm the hot corner in
+    /// "remote" mode, for clients the built-in list doesn't know.</summary>
+    public string[] HotCornerApps { get; set; } = [];
+
     /// <summary>Recordings at or under this many seconds also get a GIF —
     /// the paste-anywhere artifact. Longer ones stay MP4-only. 0 disables GIFs.</summary>
     public int GifMaxSeconds { get; set; } = 15;
@@ -236,6 +249,8 @@ public sealed class Settings
         // enter its eviction path forever. The UI also clamps defensively.
         MaxCards = Math.Max(1, MaxCards);
         PeerToken ??= "";
+        HotCornerMode = HotCornerMode?.Trim().ToLowerInvariant() is "always" ? "always" : "remote";
+        HotCornerApps = HotCornerApps is null ? [] : Array.FindAll(HotCornerApps, a => !string.IsNullOrWhiteSpace(a));
         SyncTargetPeer ??= "";
         DefaultShare ??= "";
         Peers = Peers is null ? [] : Array.FindAll(Peers, p => p is not null);

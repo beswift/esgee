@@ -37,7 +37,8 @@ public static partial class Cli
 
             if (verb == "doctor")
             {
-                Doctor(store, settings);
+                if (Option(args, "from") is { } from) DoctorMesh(store, settings, from);
+                else Doctor(store, settings);
                 return true;
             }
 
@@ -144,21 +145,123 @@ public static partial class Cli
         foreach (var d in dups) Console.WriteLine($"  {d}");
         Console.WriteLine();
 
-        var logPath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "esgee", "esgee.log");
+        var logPath = Log.FilePath;
         if (!File.Exists(logPath))
         {
             Console.WriteLine("log: none");
             return;
         }
 
-        var lines = File.ReadAllLines(logPath);
-        var errors = lines.Where(l => l.Contains(" ERR ")).ToList();
-        var warns = lines.Where(l => l.Contains(" WARN ")).ToList();
-        Console.WriteLine($"log: {lines.Length} lines, {errors.Count} errors, {warns.Count} warnings");
-        foreach (var e in errors.TakeLast(5)) Console.WriteLine($"  {e}");
-        foreach (var w in warns.TakeLast(5)) Console.WriteLine($"  {w}");
+        string[] lines;
+        using (var fs = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        using (var reader = new StreamReader(fs))
+            lines = reader.ReadToEnd().Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var errors = lines.Count(l => l.Contains(" ERR "));
+        var warns = lines.Count(l => l.Contains(" WARN "));
+        Console.WriteLine($"log: {logPath} ({lines.Length} lines, {errors} errors, {warns} warnings)");
+        Console.WriteLine();
+
+        // The same report /health serves, from this machine's log and index.
+        // Hotkey and hot-corner state live in the running resident; ask it
+        // through the peer API for those (`--doctor --from <this machine>`).
+        Console.WriteLine("---- health (log + index; `--doctor --from any` asks every machine's resident) ----");
+        Diagnostics.HealthReport.Print(Diagnostics.HealthReport.Build(store, "cli", null, null), Console.Out);
+    }
+
+    private static string? Option(string[] args, string name)
+    {
+        var at = Array.FindIndex(args, a => a.TrimStart('-').Equals(name, StringComparison.OrdinalIgnoreCase));
+        return at >= 0 && at + 1 < args.Length ? args[at + 1] : null;
+    }
+
+    /// <summary>
+    /// `esgee --doctor --from any|local|MACHINE`: each machine's own /health,
+    /// fetched over the token-gated peer API — how a "random capture" on HQ
+    /// gets diagnosed from alphalfa. Machines are found the way every mesh
+    /// verb finds them (tailnet discovery + Settings.Peers); one that's
+    /// offline, or too old to serve /health, says so instead of vanishing.
+    /// </summary>
+    private static void DoctorMesh(ShotStore store, Settings settings, string from)
+    {
+        from = from.Trim();
+        var everywhere = from is "*" || from.Equals("any", StringComparison.OrdinalIgnoreCase) ||
+                         from.Equals("all", StringComparison.OrdinalIgnoreCase);
+        var localOnly = from.Equals("local", StringComparison.OrdinalIgnoreCase) ||
+                        from.Equals("this", StringComparison.OrdinalIgnoreCase) ||
+                        from.Equals("here", StringComparison.OrdinalIgnoreCase);
+        var self = AppIdentity.Machine;
+        bool IsSelf(string machine) => machine.Equals(self, StringComparison.OrdinalIgnoreCase);
+
+        void PrintLocal(string why)
+        {
+            Console.WriteLine(new string('-', 78));
+            Console.WriteLine($"({why})");
+            Diagnostics.HealthReport.Print(Diagnostics.HealthReport.Build(store, "cli", null, null), Console.Out);
+        }
+
+        if (string.IsNullOrEmpty(settings.PeerToken))
+        {
+            PrintLocal("peers aren't set up on this machine (no PeerToken) — local log and index only");
+            if (!everywhere && !localOnly && !IsSelf(from)) Environment.ExitCode = 1;
+            return;
+        }
+
+        var found = Task.Run(() => Peers.PeerClient.DiscoverAsync(settings)).GetAwaiter().GetResult()
+            .DistinctBy(p => p.Ping.Machine, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var targets = found
+            .Where(p => everywhere ||
+                        (localOnly ? IsSelf(p.Ping.Machine)
+                            : p.Ping.Machine.Equals(from, StringComparison.OrdinalIgnoreCase) ||
+                              p.Info.Name.Equals(from, StringComparison.OrdinalIgnoreCase)))
+            .OrderByDescending(p => IsSelf(p.Ping.Machine))
+            .ThenBy(p => p.Ping.Machine, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        // This machine without its resident answering on the tailnet (peers
+        // off, Tailscale down): its log and index still say most of it.
+        if ((everywhere || localOnly || IsSelf(from)) && !targets.Any(p => IsSelf(p.Ping.Machine)))
+            PrintLocal($"{self}: no resident answering on the peer API — local log and index only");
+
+        if (targets.Count == 0)
+        {
+            if (!everywhere && !localOnly && !IsSelf(from))
+            {
+                Console.WriteLine($"{from}: not reachable (offline, esgee not running there, peers off, or not on the tailnet). " +
+                                  $"Reachable: {(found.Count == 0 ? "none" : string.Join(", ", found.Select(p => p.Ping.Machine)))}");
+                Environment.ExitCode = 1;
+            }
+            return;
+        }
+
+        // Fetch in parallel, print in order.
+        var reports = Task.Run(() => Task.WhenAll(targets.Select(async p =>
+        {
+            if (!p.Ping.EffectiveCapabilities.Contains("health"))
+                return (p, (Diagnostics.HealthDto?)null,
+                    $"v{p.Ping.Version} has no /health — update esgee there to see its hotkeys, triggers and drags");
+            try
+            {
+                using var client = new Peers.PeerClient(p.Info, settings.PeerToken);
+                var h = await client.HealthAsync().WaitAsync(TimeSpan.FromSeconds(15));
+                return (p, h, h is null ? "empty /health answer" : null);
+            }
+            catch (Exception ex)
+            {
+                return (p, null, $"/health failed: {ex.GetType().Name}: {ex.Message}");
+            }
+        }))).GetAwaiter().GetResult();
+
+        foreach (var (peer, health, problem) in reports)
+        {
+            Console.WriteLine(new string('-', 78));
+            if (health is null)
+            {
+                Console.WriteLine($"{peer.Ping.Machine}  v{peer.Ping.Version}  at {peer.Info.BaseUrl}: {problem}");
+                continue;
+            }
+            Diagnostics.HealthReport.Print(health, Console.Out);
+        }
     }
 }
 

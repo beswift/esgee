@@ -99,6 +99,15 @@ public sealed class ClipboardWatcher : IDisposable
         }
         NoteKnownContent(hash);
 
+        // The one trigger line every capture gets: which app put the image on
+        // the clipboard, and what was in front. A dictation tool restoring an
+        // old image, or a snip from another tool, reads differently here than
+        // anything esgee started itself.
+        var owner = Interop.WindowProbe.ClipboardOwnerProcess() ?? "unknown";
+        capture.Trigger = $"clipboard ({owner})";
+        var fg = Interop.WindowContext.Foreground();
+        Log.Info($"capture: image via {capture.Trigger}; foreground {Interop.WindowContext.Describe(fg)}");
+
         Captured?.Invoke(capture);
     }
 
