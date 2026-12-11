@@ -179,3 +179,6 @@ Verification:
   peers with a "can't filter" note (clears once they update). PASS. A clean clone does not build at all: `mac/Resources/Info.plist` and
   `esgee.entitlements` are untracked files that live only in Ben's Mac
   checkout (pre-existing; copied in for the check).
+- 2026-12-11: committed those two files (`mac/Resources/Info.plist`,
+  `mac/Resources/esgee.entitlements`) from Ben's Mac checkout on his go-ahead;
+  a fresh clone of `main` then builds on blackbook with nothing copied in.

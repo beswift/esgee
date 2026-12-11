@@ -7,7 +7,7 @@ machine: alphalfa
 tool: claude
 agent: claude
 status: done
-next: watch HQ/SwiftHub pick up v0.3.7 and connect their agents on their own; minimax by hand; Mac needs mac/Resources committed before a clean clone builds
+next: watch HQ/SwiftHub pick up v0.3.7 and connect their agents on their own; minimax by hand
 ---
 
 # Connect my agents (2026-12-05)
