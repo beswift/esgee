@@ -16,13 +16,13 @@ internal sealed class ImageSharpAgentImageEncoder : IAgentImageEncoder
 
     public (byte[] Data, string MimeType) Encode(string path, int maxEdge)
     {
-        var info = Image.Identify(path);
+        var info = Image.Identify(ImageSharpFormats.Decoder, path);
         var longEdge = Math.Max(info.Width, info.Height);
         if (path.EndsWith(".png", StringComparison.OrdinalIgnoreCase) && longEdge <= maxEdge &&
             new FileInfo(path).Length <= KeepOriginalMaxBytes)
             return (File.ReadAllBytes(path), "image/png");
 
-        using var image = Image.Load(path);
+        using var image = Image.Load(ImageSharpFormats.Decoder, path);
         image.Mutate(x =>
         {
             x.AutoOrient();
@@ -41,13 +41,13 @@ internal sealed class ImageSharpAgentImageEncoder : IAgentImageEncoder
     public (byte[] Png, int Width, int Height) ToPng(string path)
     {
         var bytes = File.ReadAllBytes(path);
-        if (Image.DetectFormat(bytes) is PngFormat)
+        if (Image.DetectFormat(ImageSharpFormats.Decoder, bytes) is PngFormat)
         {
-            var info = Image.Identify(bytes);
+            var info = Image.Identify(ImageSharpFormats.Decoder, bytes);
             return (bytes, info.Width, info.Height);
         }
 
-        using var image = Image.Load(bytes);
+        using var image = Image.Load(ImageSharpFormats.Decoder, bytes);
         image.Mutate(x => x.AutoOrient());
         using var ms = new MemoryStream();
         image.Save(ms, new PngEncoder());

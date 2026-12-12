@@ -20,7 +20,9 @@
   <ItemGroup>
     <ProjectReference Include="..\Esgee.Core\Esgee.Core.csproj" />
     <!-- The node's side of the IThumbEncoder seam — WPF's BitmapImage does
-         this job in the app. -->
+         this job in the app. Held at 3.1.12: 3.2 fixes the TIFF advisories
+         but won't build Release without a Six Labors license key, so
+         ImageSharpFormats leaves those decoders unregistered instead. -->
     <PackageReference Include="SixLabors.ImageSharp" Version="3.1.12" />
   </ItemGroup>
 

@@ -11,7 +11,7 @@ internal sealed class ImageSharpThumbEncoder : IThumbEncoder
 {
     public byte[] EncodeThumb(string sourcePath)
     {
-        using var image = Image.Load(sourcePath);
+        using var image = Image.Load(ImageSharpFormats.Decoder, sourcePath);
         // AutoOrient BEFORE the resize: a phone JPEG's EXIF Orientation must
         // rotate the pixels, not ride along as metadata. SkipMetadata then
         // keeps the tag (and everything else) out of the re-encoded thumb —
