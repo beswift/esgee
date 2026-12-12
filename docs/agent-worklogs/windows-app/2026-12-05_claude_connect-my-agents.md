@@ -182,3 +182,64 @@ Verification:
 - 2026-12-11: committed those two files (`mac/Resources/Info.plist`,
   `mac/Resources/esgee.entitlements`) from Ben's Mac checkout on his go-ahead;
   a fresh clone of `main` then builds on blackbook with nothing copied in.
+
+## 2026-12-12 — rollout: blackbook, minimax, ImageSharp
+
+**blackbook (Mac) install.** Built from a clean clone of `main` in
+`~/esgee-build/src` and signed with the Apple Development identity
+(D7C54W6BZA, team YM82TXQMQG). That identity is what the Screen Recording
+grant is pinned to: `identifier "com.esgee.mac"` plus the certificate CN.
+Over SSH, codesign fails with errSecInternalComponent because the keychain
+is locked. So `build-esgee-<v>.command` runs xcodebuild Release in a
+Terminal window in Ben's session (`open -a Terminal`), with
+`CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=… MARKETING_VERSION=0.3.7`.
+
+`install-esgee-0.3.7.sh` then runs over SSH. It checks that the build's
+designated requirement equals the TCC csreq and that the bundled
+`esgee-node mcp` lists its tools. Then it does `pkill -x esgee` (the app has
+no SIGTERM handler), backs up the app, settings and index to
+`~/esgee-mac-backup-…`, `ditto`s the new app in, opens it, and reads the log.
+
+Results: no "screen recording not granted" warning, hotkeys registered, and
+Connect my agents on by default (0.3.7 ≠ 0.0.0 counts as a release), which
+connected Claude Code and Codex. Installed twice: 13:34, then 16:25 for the
+hardened helper.
+
+**ImageSharp 3.1.12 advisories (commit 4700353).** The patched 3.2 fails a
+Release build without a Six Labors license key (it ships a build-time
+license check). So the node keeps 3.1.12, and `ImageSharpFormats` registers
+only PNG, JPEG, GIF, BMP and WebP.
+
+- TIFF decoder (OOB write, BigTIFF hang): reachable before, because the
+  format is sniffed from the bytes. Closed.
+- TIFF encoders and HistogramEqualization: never used.
+- ICC CLUT: in 3.1.12 only `IccProfile.Entries` parses tag data, and nothing
+  on the node's paths reads it (checked in the v3.1.12 source).
+
+Checked by a scratch program that drove the real encoders: TIFF and TGA
+renamed `.png` are refused by thumbs, agent images and ToPng; PNG still
+passes through byte-for-byte; an EXIF-rotated JPEG still comes out upright.
+The Release binary served real captures over MCP. Both projects build.
+
+**minimax.** `ben@100.104.12.54` works over SSH; `mb-minimax` is the
+restricted `mb` user. Both services were on the Aug 17 binary, with their
+own tokens, outside the mesh: a scratch `--serve` with one test PNG, and a
+"Team" share with no items. They were upgraded to a linux-x64 publish of
+`main` (release.yml flags, Version 0.3.7), with a backup in
+`~/esgee-node-backup-2026-12-12`. Both answer `/ping` 200 with their own
+tokens.
+
+Agents: the mesh token was piped from alphalfa's settings.json into
+`~/esgee-agents/mesh.token` (0600; hash-compared, never printed). Then:
+`esgee-node agents connect --archive-root /home/ben/esgee-agents/archive
+--token-file /home/ben/esgee-agents/mesh.token`. Results: `claude mcp get
+esgee` reports ✔ Connected (user scope), and Codex got the table (`~/.codex`
+exists). The MCP server sees ALPHALFA, HQ, SwiftHub and blackbook, and
+returns images. Running Claude sessions there (fleet pager) get it on their
+next restart.
+
+Note: the mesh PeerToken was printed into this session's transcript once,
+while reading blackbook's settings.json (a redaction regex missed
+`"PeerToken" :` with a space before the colon). It is the mesh-wide token
+(same hash on alphalfa and blackbook). It was not rotated, because HQ and
+SwiftHub can't be reached to change it. That is Ben's call.

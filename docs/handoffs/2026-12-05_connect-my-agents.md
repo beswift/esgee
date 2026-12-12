@@ -7,7 +7,7 @@ machine: alphalfa
 tool: claude
 agent: claude
 status: done
-next: watch HQ/SwiftHub pick up v0.3.7 and connect their agents on their own; minimax by hand
+next: decide ImageSharp's future (Six Labors license key for 3.2+, or SkiaSharp); optionally rotate the mesh PeerToken (it appeared in a session transcript on 2026-12-12)
 ---
 
 # Connect my agents (2026-12-05)
@@ -36,6 +36,17 @@ User guide: `docs/INTEGRATIONS.md` "Connect my agents" and "Linux boxes".
   already match, `--mcp` included) — it only adds the skill.
 - HQ / SwiftHub: nothing to do — they connect on the first start of the new
   version (if Claude Code / Codex are installed there), then self-repair.
-- minimax (not done — touches a shared box): `esgee-node agents connect
-  --archive-root <node archive> --token-file <token file>` as the user whose
-  agents should get it.
+- HQ, SwiftHub and alphalfa reported 0.3.7 over the mesh by 2026-12-12.
+- blackbook (2026-12-12): the signed 0.3.7 build is installed and the
+  Screen Recording grant held. Connect my agents is on, which registered
+  Claude Code and Codex and installed the skill. The rebuild recipe is in
+  the worklog.
+- minimax (2026-12-12, as `ben`): both Aug 17 services were upgraded to
+  the hardened node from `main`, with a backup in
+  `~/esgee-node-backup-2026-12-12`. Agents are connected (Claude Code ✔,
+  Codex table, skill), using `--archive-root ~/esgee-agents/archive
+  --token-file ~/esgee-agents/mesh.token`. INTEGRATIONS.md "Linux boxes"
+  says why that isn't the node's own archive.
+- ImageSharp 3.1.12 advisories: the node now decodes only PNG, JPEG, GIF,
+  BMP and WebP (`ImageSharpFormats`, commit 4700353). The patched 3.2 needs
+  a license key to build, which is Ben's decision.

@@ -193,7 +193,12 @@ Same server as the app's — `latest_captures`, `search_captures`,
 (ImageSharp instead of WPF) — minus `take_screenshot` (no screen) and the
 project tools (projects live on desktops). Point `--archive-root` at the
 archive the node serves: the mesh skips peers that report this machine's own
-name, so a different, empty archive would hide the node's captures. The token
+name, so a different, empty archive would hide the node's captures. The one
+exception is a box whose node is *not* in the mesh. minimax's `--serve` node
+is a test instance with its own token, so its agents use an empty archive
+(`~/esgee-agents/archive`) and a copy of the mesh token
+(`~/esgee-agents/mesh.token`, 0600). Keeping the test node out of the mesh
+also keeps its test capture out of everyone's `list_machines`. The token
 is never written to `settings.json` or to the agents' configs (`agents`
 refuses a raw `--token`); `--token-file` is read at each start. `agents`
 registers with Claude Code via `claude mcp add-json` (the args carry dashes)
