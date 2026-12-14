@@ -190,7 +190,7 @@ esgee-node agents connect --archive-root <node archive> --token-file <path>   # 
 
 Same server as the app's — `latest_captures`, `search_captures`,
 `get_capture`, `get_screen_text`, `list_machines`, images sized the same way
-(ImageSharp instead of WPF) — minus `take_screenshot` (no screen) and the
+(SkiaSharp instead of WPF) — minus `take_screenshot` (no screen) and the
 project tools (projects live on desktops). Point `--archive-root` at the
 archive the node serves: the mesh skips peers that report this machine's own
 name, so a different, empty archive would hide the node's captures. The one

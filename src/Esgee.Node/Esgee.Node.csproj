@@ -5,7 +5,7 @@
     <!-- The headless peer node (docs/SHARES.md "The node is a Linux binary"):
          same protocol, same store, no desktop anywhere in its closure.
          The linux-x64 publish recipe lives in .github/workflows/release.yml
-         (tag-stamped, single-file + libe_sqlite3.so beside it); runs on
+         (tag-stamped, single-file + libe_sqlite3.so and libSkiaSharp.so beside it); runs on
          Windows too for local testing. -->
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
@@ -19,11 +19,15 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Esgee.Core\Esgee.Core.csproj" />
-    <!-- The node's side of the IThumbEncoder seam — WPF's BitmapImage does
-         this job in the app. Held at 3.1.12: 3.2 fixes the TIFF advisories
-         but won't build Release without a Six Labors license key, so
-         ImageSharpFormats leaves those decoders unregistered instead. -->
-    <PackageReference Include="SixLabors.ImageSharp" Version="3.1.12" />
+    <!-- The node's image codec (SkiaImages: thumbnails, agent images); WIC
+         does this job in the Windows app. SkiaSharp is MIT, Microsoft's
+         binding of Google's Skia. The managed part goes into the single file;
+         the native libSkiaSharp ships beside the apphost like libe_sqlite3
+         (the Mac's comes from NativeAssets.macOS, which SkiaSharp pulls in).
+         NoDependencies is the Linux build without fontconfig: the node never
+         draws text. -->
+    <PackageReference Include="SkiaSharp" Version="4.159.0" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="4.159.0" />
   </ItemGroup>
 
 </Project>

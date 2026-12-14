@@ -282,7 +282,8 @@ bundles the C# headless node, which already has both (`esgee-node mcp`,
 guide: docs/INTEGRATIONS.md "Macs".
 
 - **Where:** `esgee.app/Contents/Helpers/esgee-node` +
-  `libe_sqlite3.dylib`. Agents launch `<that path> mcp`, with no flags. .NET's
+  `libe_sqlite3.dylib` + `libSkiaSharp.dylib` (the image codec, thinned to
+  the helper's architecture). Agents launch `<that path> mcp`, with no flags. .NET's
   LocalApplicationData on macOS *is* `~/Library/Application Support`, so the
   node reads the app's settings.json (archive root, PeerToken) and appends to
   its esgee.log. That is why `Log.swift` writes with `O_APPEND` now: two
@@ -332,7 +333,7 @@ because the simpler version failed on blackbook:
 - **Entitlements** (`esgee-node.entitlements`, hardened runtime):
   `cs.allow-jit` (CoreCLR cannot start without it) and
   `cs.disable-library-validation` (an ad-hoc-signed helper cannot otherwise
-  load `libe_sqlite3.dylib`). With a real team identity the dylib carries
+  load its dylibs). With a real team identity the dylibs carry
   the same Team ID. Library validation could be turned back on there, but
   that is untested.
 - Signing uses Xcode's `EXPANDED_CODE_SIGN_IDENTITY` (ad hoc `-` for local

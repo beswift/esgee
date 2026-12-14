@@ -7,7 +7,7 @@ namespace Esgee.Interop;
 /// <summary>WPF's side of the IThumbEncoder seam — the same scaled-down
 /// BitmapImage decode the peer server always used (never the full bitmap),
 /// run on connection worker threads and frozen so nothing ever touches the
-/// dispatcher. The headless node's ImageSharp encoder is the other side.</summary>
+/// dispatcher. The headless node's SkiaSharp encoder is the other side.</summary>
 internal sealed class WpfThumbEncoder : IThumbEncoder
 {
     public byte[] EncodeThumb(string sourcePath)

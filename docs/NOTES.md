@@ -49,7 +49,7 @@ src/Esgee/               the WPF app (references Core)
 
 src/Esgee.Node/          esgee-node, the headless peer/share server
   --serve (peer archive) / --serve-share + --share-invite (the team share
-  node, docs/SHARES.md); ShareStore/ShareServer, ImageSharp thumb encoder;
+  node, docs/SHARES.md); ShareStore/ShareServer, SkiaSharp image codec;
   published self-contained linux-x64 (runs on Windows too for local tests)
 ```
 

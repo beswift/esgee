@@ -144,7 +144,7 @@ src/Esgee.Node/   net10.0        esgee-node console app: --serve /
 ```
 
 `EncodeThumb` sits behind the `IThumbEncoder` seam (shipped): WPF keeps
-`BitmapImage`, the node uses ImageSharp. The hand-rolled `TcpListener`
+`BitmapImage`, the node uses SkiaSharp (ImageSharp until 0.3.8). The hand-rolled `TcpListener`
 responder proved platform-neutral as-is — the share server reuses its
 request parser, response writer, and bind policy verbatim — and the
 no-Kestrel rationale holds even better on a headless node.

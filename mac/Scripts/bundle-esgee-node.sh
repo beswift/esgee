@@ -14,8 +14,8 @@
 # bundle intermittently dies with System.AccessViolationException in
 # Task.TrySetResult while reading a child process's output — 8 of 35
 # `agents connect` runs on blackbook, with Microsoft's and Homebrew's runtime
-# alike, hardened or not; uncompressed, 0 of 90. libe_sqlite3.dylib sits
-# beside it, the way the linux-x64 release ships.
+# alike, hardened or not; uncompressed, 0 of 90. libe_sqlite3.dylib and
+# libSkiaSharp.dylib sit beside it, the way the linux-x64 release ships.
 #
 # No .NET SDK on the build machine is a warning, not a failed build: the app
 # then has no helper and shows the menu item disabled.
@@ -68,29 +68,45 @@ env -i HOME="$HOME" USER="${USER:-}" TMPDIR="${TMPDIR:-/tmp}" PATH="/usr/bin:/bi
     -p:Version="${MARKETING_VERSION:-0.0.0}" \
     --nologo -v quiet -o "$STAGE/out"
 
+# libSkiaSharp.dylib (the node's image codec) comes universal, 16 MB; keep
+# only this helper's architecture.
+case "$RID" in osx-arm64) ARCH=arm64 ;; *) ARCH=x86_64 ;; esac
+lipo "$STAGE/out/libSkiaSharp.dylib" -thin "$ARCH" -output "$STAGE/libSkiaSharp.dylib" 2>/dev/null \
+    || cp -f "$STAGE/out/libSkiaSharp.dylib" "$STAGE/libSkiaSharp.dylib"
+SHIP=("$STAGE/out/esgee-node" "$STAGE/out/libe_sqlite3.dylib" "$STAGE/libSkiaSharp.dylib")
+
 # Belt and braces for the above: anything outside the OS is a helper that
-# works on this Mac only.
-if otool -L "$STAGE/out/esgee-node" | tail -n +2 \
-        | grep -v -e '^[[:space:]]*/usr/lib/' -e '^[[:space:]]*/System/' > "$STAGE/foreign-libs.txt"; then
+# works on this Mac only. A dylib lists its own install name first
+# (libe_sqlite3's is "./bin/e_sqlite3/..."), so that line is skipped.
+: > "$STAGE/foreign-libs.txt"
+for f in "${SHIP[@]}"; do
+    self="$(otool -D "$f" | tail -n +2)"
+    otool -L "$f" | tail -n +2 \
+        | grep -v -e '^[[:space:]]*/usr/lib/' -e '^[[:space:]]*/System/' \
+        | grep -v -F -e "${self:-(no install name)} (" \
+        | sed "s|^|$(basename "$f"): |" >> "$STAGE/foreign-libs.txt" || true
+done
+if [ -s "$STAGE/foreign-libs.txt" ]; then
     echo "error: esgee-node links libraries outside macOS:"
     cat "$STAGE/foreign-libs.txt"
     exit 1
 fi
 
 mkdir -p "$HELPERS"
-cp -f "$STAGE/out/esgee-node" "$STAGE/out/libe_sqlite3.dylib" "$HELPERS/"
+cp -f "${SHIP[@]}" "$HELPERS/"
 
 # Signed with the app's identity (ad hoc "-" for local builds) and the
 # hardened runtime, as notarization requires; the app's own signature then
 # seals Helpers. Entitlements (esgee-node.entitlements): allow-jit — .NET
 # compiles to native code at run time and won't start without it — and
 # disable-library-validation, so an ad-hoc build (no Team ID to match) can
-# load its own libe_sqlite3.dylib.
+# load its own dylibs.
 IDENTITY="${EXPANDED_CODE_SIGN_IDENTITY:-}"
 [ -z "$IDENTITY" ] && IDENTITY="-"
 TIMESTAMP="--timestamp=none"
 [ "$IDENTITY" != "-" ] && [ "${CONFIGURATION:-}" = "Release" ] && TIMESTAMP="--timestamp"
 codesign --force --sign "$IDENTITY" --options runtime $TIMESTAMP "$HELPERS/libe_sqlite3.dylib"
+codesign --force --sign "$IDENTITY" --options runtime $TIMESTAMP "$HELPERS/libSkiaSharp.dylib"
 codesign --force --sign "$IDENTITY" --options runtime $TIMESTAMP \
     --entitlements "$SRCROOT/Scripts/esgee-node.entitlements" "$HELPERS/esgee-node"
 
