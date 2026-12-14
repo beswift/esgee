@@ -145,7 +145,7 @@ internal static class Program
         }
 
         using var store = new ShotStore(settings.ArchiveRoot);
-        using var server = PeerServer.TryStart(store, token, port, new ImageSharpThumbEncoder(), bind);
+        using var server = PeerServer.TryStart(store, token, port, new SkiaThumbEncoder(), bind);
         if (server is not null) server.HostKind = "node";
         if (server is null)
         {
@@ -219,7 +219,7 @@ internal static class Program
         using var store = new ShareStore(settings.ArchiveRoot);
         var operatorId = store.EnsureOperator(token.Trim());
         using var server = ShareServer.TryStart(store, name, retentionDays, port,
-            new ImageSharpThumbEncoder(), bind);
+            new SkiaThumbEncoder(), bind);
         if (server is null)
         {
             Console.Error.WriteLine("esgee-node: share server failed to start — esgee.log has the reason");
@@ -313,7 +313,7 @@ internal static class Program
             // no migrations, no stray tables in another program's database.
             var readOnly = File.Exists(Path.Combine(settings.ArchiveRoot, "index.db"));
             using var store = new ShotStore(settings.ArchiveRoot, readOnly);
-            var server = new McpServer(new Mesh(store, settings), new ImageSharpAgentImageEncoder(), resident: null);
+            var server = new McpServer(new Mesh(store, settings), new SkiaAgentImageEncoder(), resident: null);
             server.RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput()).GetAwaiter().GetResult();
             return 0;
         }
