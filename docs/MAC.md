@@ -328,7 +328,8 @@ because the simpler version failed on blackbook:
   `AccessViolationException`s in `Task.TrySetResult` while reading child-process
   pipes. That happened in 8 of 35 `agents connect` runs, with Microsoft's
   runtime and Homebrew's, hardened or not. Uncompressed, it happened in 0 of
-  90. The helper is ~83 MB, and the app ~86 MB. Trimming could
+  90. The helper is ~81 MB plus 7.5 MB of libSkiaSharp, and the app ~93 MB
+  (0.3.8). Trimming could
   shrink it, but needs source-generated JSON throughout first.
 - **Entitlements** (`esgee-node.entitlements`, hardened runtime):
   `cs.allow-jit` (CoreCLR cannot start without it) and

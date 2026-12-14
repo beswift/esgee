@@ -9,7 +9,7 @@
 # AgentSetup) — see docs/INTEGRATIONS.md "Macs".
 #
 # Self-contained single file: the .NET runtime rides inside, nothing to
-# install on the user's Mac (~83 MB on disk). NOT compressed
+# install on the user's Mac (~81 MB on disk). NOT compressed
 # (EnableCompressionInSingleFile): on osx-arm64 .NET 10.0.8 a compressed
 # bundle intermittently dies with System.AccessViolationException in
 # Task.TrySetResult while reading a child process's output — 8 of 35

@@ -243,3 +243,81 @@ while reading blackbook's settings.json (a redaction regex missed
 `"PeerToken" :` with a space before the colon). It is the mesh-wide token
 (same hash on alphalfa and blackbook). It was not rotated, because HQ and
 SwiftHub can't be reached to change it. That is Ben's call.
+
+## 2026-12-13 — v0.3.8: ImageSharp out, SkiaSharp in
+
+Ben chose to drop ImageSharp rather than buy a Six Labors key ("I am all for
+dropping imageSharp"), and asked for v0.3.8.
+
+**What ImageSharp did.** Only the C# node used it (minimax, and the helper in
+esgee.app). The Windows app uses WIC, and the Swift app uses ImageIO. There
+were three jobs: 448 px JPEG thumbnails for `/thumb` (peers and shares),
+agent images over MCP (pass a small PNG through, otherwise scale to
+`maxEdge` as JPEG 90), and `ToPng` for `show_on_shelf`.
+
+**Options weighed.**
+- SkiaSharp (MIT; Microsoft's binding of Google's Skia, fuzzed through
+  Chrome/OSS-Fuzz). Chosen.
+- Magick.NET: a huge native library and ImageMagick's CVE rate.
+- NetVips: heavy for three jobs.
+- Pure-managed StbImageSharp: unsafe pointer code from a C port that is
+  explicitly not hardened, with no EXIF support.
+- Platform codecs: ImageIO on Mac, but nothing on Linux.
+
+**Change (PR #9, merge 4c5c33c, tag v0.3.8).**
+- `SkiaImages` plus two thin encoders.
+- The allow-list carries over: PNG/JPEG/GIF/BMP/WebP, judged from the bytes.
+- New: a 150 MP header cap, checked before allocation.
+- EXIF orientation is applied by exact pixel moves.
+- Embedded color profiles are converted to sRGB.
+- JPEG/PNG output is untagged (no EXIF, no ICC).
+- `libSkiaSharp` ships beside the apphost like `libe_sqlite3`. Linux uses
+  `NativeAssets.Linux.NoDependencies`, which needs only glibc and libstdc++.
+- On the Mac the 16 MB universal dylib is thinned with `lipo` to the
+  helper's arch (7.5 MB) and signed.
+- The bundle phase's foreign-library check now covers every shipped file and
+  skips each dylib's own install name (libe_sqlite3's is `./bin/...`). The
+  check passed the real files on blackbook and failed on libFLAC++ (Homebrew
+  deps).
+
+**Tests.** `build/skia-test/t.cs` (gitignored) is a differential test
+against the 0.3.7 ImageSharp encoders inlined as reference: 62/62 on
+Windows, and 62/62 on minimax as a linux-x64 publish.
+- Same dimensions for thumbs, agent images and ToPng.
+- EXIF 1–8: quadrant colors match.
+- Real captures: 33–38 dB PSNR, with 5–10% smaller JPEGs.
+- GIF first frame; BMP/WebP; straight alpha exact through ToPng.
+- TIFF/TGA/ICO/text/MP4 named `.png` refused, and a forged 20000×20000
+  header refused.
+- 8×200 parallel encodes with no errors.
+
+On minimax the published single-file node served `/thumb` (a 448 px JPEG)
+from a scratch `--serve`, and `mcp latest_captures` returned mesh captures:
+Skia-encoded JPEGs for big ones, untouched PNGs for small ones.
+
+**blackbook.** The signed build from d385458 is installed as 0.3.8, using
+`build-esgee-0.3.8.command` and `install-esgee-0.3.8.sh` in
+`~/esgee-build`. Backup: `~/esgee-mac-backup-2026-12-13` (the 0.3.7 app,
+settings, index). Checks:
+- The designated requirement still equals the TCC grant, and
+  ScreenCapture auth=2.
+- All 5 components are signed with Apple Development.
+- The new helper's MCP returned 3 JPEGs it re-encoded through SkiaSharp
+  under the hardened runtime.
+- The log shows `esgee v0.3.8 up` and `agents: connect -> ✓ connected:
+  Claude Code, Codex`.
+- Sizes: the app grew from 87 to 93 MB; the helper shrank from 80 to 78 MB
+  (ImageSharp.dll is gone), plus 7.5 MB of libSkiaSharp.
+
+**minimax.** The release tarball (`gh release download v0.3.8`) went in with
+`deploy-minimax-0.3.8.sh`; the backup is `~/esgee-node-backup-2026-12-13`.
+- Both units are active and `/ping` reports 0.3.8 for each, each checked
+  with its own token.
+- The live node's `/thumb/1` returns a 200 JPEG.
+- `~/esgee-node/esgee-node mcp` (what Claude Code and Codex launch there)
+  returned 3 SkiaSharp-encoded JPEGs from the mesh.
+- `libSkiaSharp.so` now sits beside the binary.
+
+**Windows machines.** The app itself is unchanged; it never used ImageSharp.
+The 12-hour update check moves alphalfa, HQ and SwiftHub to 0.3.8 on its own
+schedule. At tag time they all reported 0.3.7.

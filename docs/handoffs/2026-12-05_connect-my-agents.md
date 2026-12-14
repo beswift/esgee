@@ -7,7 +7,7 @@ machine: alphalfa
 tool: claude
 agent: claude
 status: done
-next: decide ImageSharp's future (Six Labors license key for 3.2+, or SkiaSharp); optionally rotate the mesh PeerToken (it appeared in a session transcript on 2026-12-12)
+next: optionally rotate the mesh PeerToken (it appeared in a session transcript on 2026-12-12; needs HQ and SwiftHub)
 ---
 
 # Connect my agents (2026-12-05)
@@ -47,6 +47,14 @@ User guide: `docs/INTEGRATIONS.md` "Connect my agents" and "Linux boxes".
   Codex table, skill), using `--archive-root ~/esgee-agents/archive
   --token-file ~/esgee-agents/mesh.token`. INTEGRATIONS.md "Linux boxes"
   says why that isn't the node's own archive.
-- ImageSharp 3.1.12 advisories: the node now decodes only PNG, JPEG, GIF,
-  BMP and WebP (`ImageSharpFormats`, commit 4700353). The patched 3.2 needs
-  a license key to build, which is Ben's decision.
+- **v0.3.8 (2026-12-13):** the node's image codec moved from ImageSharp to
+  SkiaSharp (PR #9). The ImageSharp advisories are gone with the package.
+  The node still decodes only PNG/JPEG/GIF/BMP/WebP and now refuses headers
+  over 150 MP. Rolled out:
+  - minimax: both services and the agents' MCP binary are on the release
+    tarball; backup in `~/esgee-node-backup-2026-12-13`.
+  - blackbook: the signed 0.3.8 app; backup in
+    `~/esgee-mac-backup-2026-12-13`.
+  - Windows machines: take it through the 12-hour update check; their app
+    is unchanged.
+  Details are in the worklog.
