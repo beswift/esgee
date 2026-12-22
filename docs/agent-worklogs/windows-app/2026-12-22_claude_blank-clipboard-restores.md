@@ -64,7 +64,8 @@ would show what surrounded each one.
 
 - `ShotStore.Add` with zeroed, empty and garbage bytes: refused, no file, no
   row. A good PNG still saves.
-- Screen capture on the live desktop: pending (waiting for an idle moment).
+- Three screen captures on the live desktop (3440x1440, scratch archive): valid
+  PNGs, and the clipboard's PNG was byte-identical to each file.
 
 ## Left alone
 - HQ's 16 blank rows and the missing file for 1069 (told not to touch HQ).
