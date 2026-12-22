@@ -5,8 +5,15 @@ import Darwin
 struct TailnetNode: Sendable {
     let hostName: String
     let ip: String
+    /// MagicDNS name ("hq.tail1234.ts.net"), nil when the tailnet has none.
+    let dnsName: String?
     let online: Bool
     let isSelf: Bool
+
+    /// What a peer URL should name. App Transport Security refuses plain http
+    /// to a bare tailnet IP; Info.plist excepts ts.net, so the name gets
+    /// through where the address can't (docs/MAC.md "Peer layer").
+    var urlHost: String { dnsName ?? ip }
 }
 
 /// Address discovery. Better than the Windows build on purpose: self-address
@@ -98,7 +105,13 @@ enum Tailnet {
             ip = ips.compactMap { $0 as? String }.first { !$0.contains(":") }
         }
         guard let ip else { return nil }
-        return TailnetNode(hostName: host, ip: ip, online: online, isSelf: isSelf)
+
+        // Fully qualified, so it arrives with the root dot.
+        var dnsName = el["DNSName"] as? String ?? ""
+        while dnsName.hasSuffix(".") { dnsName.removeLast() }
+
+        return TailnetNode(hostName: host, ip: ip, dnsName: dnsName.isEmpty ? nil : dnsName,
+                           online: online, isSelf: isSelf)
     }
 
     /// CLI candidates, first that exists wins: "tailscale" on PATH, then the

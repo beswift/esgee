@@ -274,6 +274,19 @@ window, discovers the same candidates, and adopts the token the same way.
 Pairing a Mac to a Windows box must work in both directions on day one — it
 is the proof that the mesh is genuinely cross-platform.
 
+**Peers are addressed by MagicDNS name, not IP.** App Transport Security
+refuses plain http from `URLSession` to every address except this Mac's own,
+so a Mac without an exception finds only itself and can never join a pairing.
+Until 0.3.8.1 that is what shipped, and the swallowed error made it look like
+"offline". `Info.plist` excepts `ts.net` and its subdomains, and
+`TailnetNode.urlHost` puts the name in every peer URL; hand-typed tailnet IPs
+are swapped for the name too. An exception for `100.64.0.0/10` is not a
+substitute: macOS 15.7 accepts the key and still refuses most requests.
+Hand-typed peers off the tailnet stay refused over plain http, and esgee.log
+says so (`probe failed … (-1022)`). The tailnet needs MagicDNS on. The
+bundled `esgee-node` is .NET, where ATS doesn't apply — agents finding every
+machine proves nothing about the app.
+
 ## Agents (MCP via the bundled esgee-node)
 
 The Mac app does not port the MCP server or `AgentSetup` to Swift. It
