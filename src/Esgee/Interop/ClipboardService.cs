@@ -18,18 +18,18 @@ public sealed class ClipboardService
 
     private readonly Dispatcher _dispatcher;
     private readonly Action _beforeWrite;
-    private readonly Action<string> _noteKnownContent;
+    private readonly Action<string, long> _noteKnownContent;
     private readonly SemaphoreSlim _prepareGate = new(initialCount: 1);
     private readonly object _intentGate = new();
     private long _latestRequest;
     private CancellationTokenSource? _latestCancellation;
 
     public ClipboardService(Dispatcher dispatcher, Action? beforeWrite = null,
-        Action<string>? noteKnownContent = null)
+        Action<string, long>? noteKnownContent = null)
     {
         _dispatcher = dispatcher;
         _beforeWrite = beforeWrite ?? (() => { });
-        _noteKnownContent = noteKnownContent ?? (_ => { });
+        _noteKnownContent = noteKnownContent ?? ((_, _) => { });
     }
 
     /// <summary>Reserve at the user/capture intent boundary, before any encode,
@@ -91,7 +91,7 @@ public sealed class ClipboardService
             // The shot's stored SHA is the hash of the exact bytes BuildDataObject
             // put in the "PNG" format, so a later save/restore of this clipboard
             // content by another app is recognizable by content, not just timing.
-            _noteKnownContent(shot.Sha256);
+            _noteKnownContent(shot.Sha256, transfer.Png?.Length ?? 0);
             var commit = Stopwatch.StartNew();
             Clipboard.SetDataObject(data, copy: true);
             commit.Stop();

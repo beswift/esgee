@@ -436,6 +436,21 @@ then 246 of blackbook's 693 captures were restore echoes or other re-copies.
 first-of-their-hash captures. The drop logs `clipboard: ignoring image esgee
 already captured (re-published or echoed)` on both platforms.
 
+**A restore can come back blank (Windows, found December 2026).** Now and then
+the restored "PNG" format has the right length and nothing in it: every byte
+is zero. Blank bytes hash differently from the image, so the known-hash set
+missed them and each was archived as a new capture. HQ had 16 in 2,431 images
+(August to December). All 16 are recorded as 0x0, their SHA-256 in the index
+matches the zeros on disk (so they were blank before esgee wrote them; the disk
+is not involved), and all 16 are exactly as long as a good capture esgee had
+saved earlier. The originals are intact. The watcher now checks for a PNG
+header (`PngBytes.IsPng`). A damaged PNG as long as a known image is dropped
+with `WARN clipboard: ignoring a damaged copy of an image esgee already
+captured`. Any other damaged PNG falls back to the bitmap format, and is not
+captured if there is none. `ShotStore.Add` refuses non-PNG bytes from any
+source, before writing the file or the row. Which program blanked the buffer
+on HQ is not proven; Wispr Flow's restore is the likely one.
+
 ## Known gaps
 
 - Shelf/overlay anchor to the primary display work area; multi-monitor

@@ -150,8 +150,14 @@ public sealed partial class ShotStore : IDisposable
     /// the clipboard echo of esgee's own capture can slip past the watcher's
     /// time-window guard on a slow machine, and content identity is the one
     /// dedup signal that can't mistime.</summary>
+    /// <exception cref="InvalidDataException">The bytes aren't a PNG (a blank
+    /// buffer, usually). Refused before anything is written: a row whose file
+    /// can never be opened looks like a lost capture forever after.</exception>
     public Shot Add(byte[] png, int width, int height, DateTimeOffset takenAt, string origin = "")
     {
+        if (!PngBytes.IsPng(png))
+            throw new InvalidDataException($"not saved: the image data is not a PNG ({PngBytes.Describe(png)})");
+
         var sha = Convert.ToHexString(SHA256.HashData(png));
 
         var dir = MonthDir(takenAt);
