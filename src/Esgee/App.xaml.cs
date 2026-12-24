@@ -201,7 +201,11 @@ public partial class App : Application
         // clipboard save/restore) after the in-memory hash set is gone.
         // Recent() is newest-first; reversed so eviction discards oldest first.
         foreach (var recent in Enumerable.Reverse(_store.Recent(limit: 16)))
-            if (!recent.IsVideo) _watcher.NoteKnownContent(recent.Sha256);
+        {
+            if (recent.IsVideo) continue;
+            var file = new System.IO.FileInfo(recent.Path);
+            _watcher.NoteKnownContent(recent.Sha256, file.Exists ? file.Length : 0);
+        }
         _sharePush = new SharePusher(_store, _settings);
         _shelf = new ShelfWindow(_clipboard)
         {

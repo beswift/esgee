@@ -3,6 +3,7 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Windows.Interop;
 using Esgee.Interop;
+using Esgee.Store;
 
 namespace Esgee.Capture;
 
@@ -19,7 +20,7 @@ public sealed class ClipboardWatcher : IDisposable
     private readonly HwndSource _sink;
     private DateTimeOffset _ignoreUntil = DateTimeOffset.MinValue;
     private readonly HashSet<string> _knownHashes = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Queue<string> _knownOrder = new();
+    private readonly Queue<(string Sha, long Length)> _knownOrder = new();
 
     /// <summary>Raised on the UI thread with an unencoded capture.</summary>
     public event Action<CapturedImage>? Captured;
@@ -55,12 +56,14 @@ public sealed class ClipboardWatcher : IDisposable
     /// minutes later — the restore re-publishes our image without the private
     /// marker format, and only content identity can recognize it. Both this
     /// and WndProc run on the UI thread, so the collections need no locking.
+    /// <paramref name="length"/> is the PNG's size in bytes: a restore can
+    /// come back zero-filled, and then the size is all that identifies it.
     /// </summary>
-    public void NoteKnownContent(string sha256)
+    public void NoteKnownContent(string sha256, long length)
     {
         if (string.IsNullOrEmpty(sha256) || !_knownHashes.Add(sha256)) return;
-        _knownOrder.Enqueue(sha256);
-        while (_knownOrder.Count > KnownHashCapacity) _knownHashes.Remove(_knownOrder.Dequeue());
+        _knownOrder.Enqueue((sha256, length));
+        while (_knownOrder.Count > KnownHashCapacity) _knownHashes.Remove(_knownOrder.Dequeue().Sha);
     }
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr w, IntPtr l, ref bool handled)
@@ -97,7 +100,7 @@ public sealed class ClipboardWatcher : IDisposable
             capture.Dispose();
             return;
         }
-        NoteKnownContent(hash);
+        NoteKnownContent(hash, capture.ToPng().Length);
 
         // The one trigger line every capture gets: which app put the image on
         // the clipboard, and what was in front. A dictation tool restoring an
@@ -111,8 +114,10 @@ public sealed class ClipboardWatcher : IDisposable
         Captured?.Invoke(capture);
     }
 
-    private static CapturedImage? Read()
+    private CapturedImage? Read()
     {
+        var reported = false;
+
         // The clipboard is a shared, lockable resource — another app holding it
         // open makes this throw. Retrying briefly is the standard fix.
         for (var attempt = 0; attempt < 10; attempt++)
@@ -138,7 +143,28 @@ public sealed class ClipboardWatcher : IDisposable
                     {
                         using var ms = new MemoryStream();
                         png.CopyTo(ms);
-                        if (ms.Length > 0) return CapturedImage.FromPngBytes(ms.ToArray(), now);
+                        var bytes = ms.ToArray();
+                        if (PngBytes.IsPng(bytes)) return CapturedImage.FromPngBytes(bytes, now);
+
+                        // Right size, no image: a save/restore cycle that lost
+                        // the content (16 of them on HQ, Aug-Dec 2026, every
+                        // one all zeros and exactly as long as a capture esgee
+                        // had just saved). The known-hash check can't see it,
+                        // because blank bytes hash differently; the length can.
+                        if (bytes.Length > 0 && _knownOrder.Any(k => k.Length == bytes.Length))
+                        {
+                            Log.Warn("clipboard: ignoring a damaged copy of an image esgee already captured " +
+                                     $"({PngBytes.Describe(bytes)}); the original is intact");
+                            return null;
+                        }
+
+                        // Not one of ours: the bitmap format may still be good.
+                        if (bytes.Length > 0 && !reported)
+                        {
+                            Log.Warn($"clipboard: the PNG on the clipboard is not an image ({PngBytes.Describe(bytes)}); " +
+                                     "trying the bitmap format");
+                            reported = true;
+                        }
                     }
                 }
 
@@ -149,6 +175,7 @@ public sealed class ClipboardWatcher : IDisposable
                     return CapturedImage.FromBitmap(bmp, now);
                 }
 
+                if (reported) Log.Warn("clipboard: no usable bitmap either; nothing captured");
                 return null; // Clipboard holds something, but not an image.
             }
             // COMException derives from ExternalException; this catches both.
