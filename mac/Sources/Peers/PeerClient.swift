@@ -255,11 +255,13 @@ final class PeerClient: Sendable {
                     // Construction inside the child task: one malformed entry
                     // must not fault the batch and hide every healthy peer.
                     let client = PeerClient(peer: info, token: token)
-                    guard let ping = try? await client.ping(timeout: 2),
-                          ping.app == "esgee" else {
-                        return nil // not running esgee peers, or offline — fine
+                    do {
+                        let ping = try await client.ping(timeout: 2)
+                        return ping.app == "esgee" ? (info, ping) : nil
+                    } catch {
+                        Self.noteProbeFailure(info, error)
+                        return nil
                     }
-                    return (info, ping)
                 }
             }
             for await probe in group {
@@ -272,6 +274,19 @@ final class PeerClient: Sendable {
         return found
     }
 
+    /// Most tailnet nodes don't run esgee or are asleep, so those answers stay
+    /// quiet. Anything else is a reason worth reading: macOS refusing the
+    /// request looked exactly like "offline" here for months.
+    private static func noteProbeFailure(_ peer: PeerInfo, _ error: Error) {
+        switch (error as? URLError)?.code {
+        case .timedOut, .cannotConnectToHost, .networkConnectionLost, .cancelled:
+            return
+        default:
+            Log.warn("peers: \(peer.name) probe failed: \(error.localizedDescription) " +
+                     "(\((error as NSError).code))")
+        }
+    }
+
     /// Everywhere a peer might live: online tailnet nodes (self included —
     /// the loopback config is supported) plus manual Peers entries, deduped
     /// by URL. Blocking (Tailnet.nodes shells out) — never on the main actor.
@@ -279,9 +294,10 @@ final class PeerClient: Sendable {
     /// URL, "host:port", or bare host (default port).
     static func candidatePeers(settings: Settings) -> [PeerInfo] {
         var candidates: [PeerInfo] = []
+        let nodes = Tailnet.nodes()
 
-        for node in Tailnet.nodes() where node.online {
-            if let url = URL(string: "http://\(node.ip):\(settings.peerPort)") {
+        for node in nodes where node.online {
+            if let url = URL(string: "http://\(node.urlHost):\(settings.peerPort)") {
                 candidates.append(PeerInfo(name: node.hostName, baseURL: url))
             }
         }
@@ -295,7 +311,7 @@ final class PeerClient: Sendable {
             }
 
             if let url = toBaseURL(addr, defaultPort: settings.peerPort) {
-                candidates.append(PeerInfo(name: name, baseURL: url))
+                candidates.append(PeerInfo(name: name, baseURL: byTailnetName(url, nodes: nodes)))
             } else {
                 Log.warn("peers: ignoring malformed Peers entry '\(entry)'")
             }
@@ -303,6 +319,20 @@ final class PeerClient: Sendable {
 
         var seen = Set<String>()
         return candidates.filter { seen.insert($0.baseURL.absoluteString).inserted }
+    }
+
+    /// Swaps a tailnet IP in a hand-typed http URL for the node's MagicDNS
+    /// name, which App Transport Security lets through (TailnetNode.urlHost).
+    /// Also folds the entry into the discovered node instead of listing the
+    /// machine twice. Every other URL passes unchanged.
+    private static func byTailnetName(_ url: URL, nodes: [TailnetNode]) -> URL {
+        guard url.scheme?.lowercased() == "http",
+              let node = nodes.first(where: { $0.ip == url.host }),
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return url
+        }
+        parts.host = node.urlHost
+        return parts.url ?? url
     }
 
     /// Manual-entry address → base URL, or nil when the entry can't name an
@@ -340,6 +370,7 @@ final class PeerClient: Sendable {
     static func resolveTargetURL(_ target: String, defaultPort: Int) -> URL? {
         var target = target.trimmingCharacters(in: .whitespaces)
         let lower = target.lowercased()
+        let nodes = Tailnet.nodes()
 
         if !lower.hasPrefix("http://") && !lower.hasPrefix("https://") {
             var host = target
@@ -351,15 +382,15 @@ final class PeerClient: Sendable {
             }
 
             if !isIPAddress(host) {
-                guard let node = Tailnet.nodes().first(where: {
+                guard let node = nodes.first(where: {
                     $0.hostName.caseInsensitiveCompare(host) == .orderedSame
                 }) else { return nil }
-                host = node.ip
+                host = node.urlHost
             }
             target = "\(host):\(port)"
         }
 
-        return toBaseURL(target, defaultPort: defaultPort)
+        return toBaseURL(target, defaultPort: defaultPort).map { byTailnetName($0, nodes: nodes) }
     }
 
     // ---- pairing ------------------------------------------------------------
@@ -419,7 +450,8 @@ final class PeerClient: Sendable {
                 ? PairAttempt(outcome: .noPairing, result: nil, peer: peer)
                 : PairAttempt(outcome: .paired, result: result, peer: peer)
         } catch {
-            return PairAttempt(outcome: .noPairing, result: nil, peer: peer) // unreachable — fine
+            Self.noteProbeFailure(peer, error)
+            return PairAttempt(outcome: .noPairing, result: nil, peer: peer)
         }
     }
 

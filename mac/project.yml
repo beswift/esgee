@@ -88,6 +88,20 @@ targets:
         NSLocalNetworkUsageDescription: >-
           esgee connects to your other machines over your private tailnet
           to browse, sync, and pair their screenshot archives.
+        # Peers speak plain http inside the tailnet (WireGuard already encrypts
+        # it), and App Transport Security refuses plain http from URLSession —
+        # except to this Mac's own address, so without this the app finds only
+        # itself and can never join a pairing (NSURLError -1022). MagicDNS
+        # names only, which is why peers are addressed by name
+        # (TailnetNode.urlHost); every other http load stays refused.
+        # Don't "simplify" this to the 100.64.0.0/10 range: macOS 15.7 accepts
+        # the key, then still refuses most requests. NSAllowsLocalNetworking
+        # doesn't cover the range either.
+        NSAppTransportSecurity:
+          NSExceptionDomains:
+            ts.net:
+              NSIncludesSubdomains: true
+              NSExceptionAllowsInsecureHTTPLoads: true
         LSMinimumSystemVersion: "$(MACOSX_DEPLOYMENT_TARGET)"
         NSPrincipalClass: NSApplication
         NSHumanReadableCopyright: "esgee"
